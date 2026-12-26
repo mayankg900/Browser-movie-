@@ -5,18 +5,29 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.TrafficStats
+import android.os.Process
 import com.example.data.model.NetworkStatus
 import com.example.data.model.PingResult
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
+import kotlin.math.max
 
 class NetworkDiagnostics(context: Context) {
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+    private val appUid = Process.myUid()
+    private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _networkStatus = MutableStateFlow(readCurrentStatus())
     val networkStatus: StateFlow<NetworkStatus> = _networkStatus.asStateFlow()
@@ -34,7 +45,8 @@ class NetworkDiagnostics(context: Context) {
             network: Network,
             networkCapabilities: NetworkCapabilities
         ) {
-            _networkStatus.value = buildStatus(networkCapabilities)
+            val prev = _networkStatus.value
+            _networkStatus.value = buildStatus(networkCapabilities, prev.liveRxBps, prev.liveTxBps)
         }
     }
 
@@ -45,10 +57,53 @@ class NetworkDiagnostics(context: Context) {
                 .build()
             connectivityManager.registerNetworkCallback(request, callback)
         }
+        startTrafficStatsSampler()
     }
 
+    private fun startTrafficStatsSampler() {
+        monitorScope.launch {
+            var lastRx = readUidRxBytes()
+            var lastTx = readUidTxBytes()
+            var lastTimeNs = System.nanoTime()
+
+            while (isActive) {
+                delay(1000L)
+                val nowRx = readUidRxBytes()
+                val nowTx = readUidTxBytes()
+                val nowNs = System.nanoTime()
+                val deltaSec = ((nowNs - lastTimeNs) / 1_000_000_000.0).coerceAtLeast(0.2)
+
+                val rxBps = if (lastRx >= 0L && nowRx >= 0L) {
+                    (max(0L, nowRx - lastRx) / deltaSec).toLong()
+                } else 0L
+                val txBps = if (lastTx >= 0L && nowTx >= 0L) {
+                    (max(0L, nowTx - lastTx) / deltaSec).toLong()
+                } else 0L
+
+                lastRx = nowRx
+                lastTx = nowTx
+                lastTimeNs = nowNs
+
+                val current = _networkStatus.value
+                _networkStatus.value = current.copy(liveRxBps = rxBps, liveTxBps = txBps)
+            }
+        }
+    }
+
+    private fun readUidRxBytes(): Long = runCatching {
+        TrafficStats.getUidRxBytes(appUid).takeIf { it != TrafficStats.UNSUPPORTED.toLong() } ?: -1L
+    }.getOrDefault(-1L)
+
+    private fun readUidTxBytes(): Long = runCatching {
+        TrafficStats.getUidTxBytes(appUid).takeIf { it != TrafficStats.UNSUPPORTED.toLong() } ?: -1L
+    }.getOrDefault(-1L)
+
     fun refresh() {
-        _networkStatus.value = readCurrentStatus()
+        val prev = _networkStatus.value
+        _networkStatus.value = readCurrentStatus().copy(
+            liveRxBps = prev.liveRxBps,
+            liveTxBps = prev.liveTxBps
+        )
     }
 
     fun isWifiConnected(): Boolean {
@@ -61,10 +116,14 @@ class NetworkDiagnostics(context: Context) {
     private fun readCurrentStatus(): NetworkStatus {
         val network = connectivityManager.activeNetwork ?: return NetworkStatus()
         val caps = connectivityManager.getNetworkCapabilities(network) ?: return NetworkStatus()
-        return buildStatus(caps)
+        return buildStatus(caps, 0L, 0L)
     }
 
-    private fun buildStatus(caps: NetworkCapabilities): NetworkStatus {
+    private fun buildStatus(
+        caps: NetworkCapabilities,
+        liveRxBps: Long,
+        liveTxBps: Long
+    ): NetworkStatus {
         val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         val transport = when {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
@@ -79,7 +138,9 @@ class NetworkDiagnostics(context: Context) {
             downstreamKbps = caps.linkDownstreamBandwidthKbps.coerceAtLeast(0),
             upstreamKbps = caps.linkUpstreamBandwidthKbps.coerceAtLeast(0),
             isUnmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
-            isVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            isVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+            liveRxBps = liveRxBps,
+            liveTxBps = liveTxBps
         )
     }
 

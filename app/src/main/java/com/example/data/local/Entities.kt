@@ -30,10 +30,22 @@ data class DownloadEntity(
     val errorMessage: String = "",
     val retryCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
-    val completedAt: Long = 0L
+    val completedAt: Long = 0L,
+    val securityStatus: String = "UNSCANNED",
+    val securityScore: Int = -1,
+    val securitySummary: String = "",
+    val sha256Hash: String = "",
+    val securityFindings: String = ""
 ) {
     val downloadStatus: DownloadStatus
         get() = runCatching { DownloadStatus.valueOf(status) }.getOrDefault(DownloadStatus.QUEUED)
+
+    val securityVerdict: com.example.engine.SecurityVerdict
+        get() = runCatching { com.example.engine.SecurityVerdict.valueOf(securityStatus) }
+            .getOrDefault(com.example.engine.SecurityVerdict.UNSCANNED)
+
+    val findingsList: List<String>
+        get() = securityFindings.split('\n').filter { it.isNotBlank() }
 
     val progressFraction: Float
         get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f

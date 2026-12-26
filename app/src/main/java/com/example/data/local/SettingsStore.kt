@@ -7,10 +7,13 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppSettings
 import com.example.data.model.BoostProfile
 import com.example.data.model.SearchEngine
+import com.example.engine.AdShield
+import com.example.engine.RedirectGuardMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -22,13 +25,23 @@ class SettingsStore(private val context: Context) {
         val BOOST_PROFILE = stringPreferencesKey("boost_profile")
         val DEFAULT_THREADS = intPreferencesKey("default_threads")
         val MAX_CONCURRENT = intPreferencesKey("max_concurrent")
+        val PARALLEL_SOCKETS = booleanPreferencesKey("parallel_sockets")
+        val DYNAMIC_STEALING = booleanPreferencesKey("dynamic_stealing")
+        val STABILITY_LOCK = booleanPreferencesKey("stability_lock")
         val AD_SHIELD = booleanPreferencesKey("ad_shield")
+        val POPUP_BLOCK = booleanPreferencesKey("popup_block")
+        val REDIRECT_BLOCK = booleanPreferencesKey("redirect_block")
+        val ANTI_OVERLAY = booleanPreferencesKey("anti_overlay")
+        val REDIRECT_MODE = stringPreferencesKey("redirect_mode")
+        val TRUSTED_HOSTS = stringSetPreferencesKey("trusted_hosts")
         val AUTO_SNIFF = booleanPreferencesKey("auto_sniff")
         val WIFI_ONLY = booleanPreferencesKey("wifi_only")
         val DESKTOP_MODE = booleanPreferencesKey("desktop_mode")
         val SPEED_LIMIT_KB = intPreferencesKey("speed_limit_kb")
         val SEARCH_ENGINE = stringPreferencesKey("search_engine")
         val AUTO_EXPORT = booleanPreferencesKey("auto_export")
+        val GITHUB_REPO = stringPreferencesKey("github_repo")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
     }
 
     val settingsFlow: Flow<AppSettings> = context.aeroDataStore.data.map { prefs ->
@@ -38,18 +51,31 @@ class SettingsStore(private val context: Context) {
         val searchEngine = runCatching {
             SearchEngine.valueOf(prefs[Keys.SEARCH_ENGINE] ?: SearchEngine.DUCKDUCKGO.name)
         }.getOrDefault(SearchEngine.DUCKDUCKGO)
+        val redirectMode = runCatching {
+            RedirectGuardMode.valueOf(prefs[Keys.REDIRECT_MODE] ?: RedirectGuardMode.SMART.name)
+        }.getOrDefault(RedirectGuardMode.SMART)
 
         AppSettings(
             boostProfile = profile,
             defaultThreads = (prefs[Keys.DEFAULT_THREADS] ?: profile.defaultThreads).coerceIn(1, 16),
             maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT] ?: profile.maxConcurrent).coerceIn(1, 6),
+            parallelSocketsEnabled = prefs[Keys.PARALLEL_SOCKETS] ?: true,
+            dynamicStealingEnabled = prefs[Keys.DYNAMIC_STEALING] ?: true,
+            stabilityLockEnabled = prefs[Keys.STABILITY_LOCK] ?: true,
             adShieldEnabled = prefs[Keys.AD_SHIELD] ?: true,
+            popupBlockEnabled = prefs[Keys.POPUP_BLOCK] ?: true,
+            redirectBlockEnabled = prefs[Keys.REDIRECT_BLOCK] ?: true,
+            antiOverlayEnabled = prefs[Keys.ANTI_OVERLAY] ?: true,
+            redirectGuardMode = redirectMode,
+            trustedHosts = prefs[Keys.TRUSTED_HOSTS] ?: emptySet(),
             autoSniffEnabled = prefs[Keys.AUTO_SNIFF] ?: true,
             wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
             desktopModeDefault = prefs[Keys.DESKTOP_MODE] ?: false,
             speedLimitKbPerSec = (prefs[Keys.SPEED_LIMIT_KB] ?: 0).coerceAtLeast(0),
             searchEngine = searchEngine,
-            autoExportToDownloads = prefs[Keys.AUTO_EXPORT] ?: true
+            autoExportToDownloads = prefs[Keys.AUTO_EXPORT] ?: true,
+            githubRepo = prefs[Keys.GITHUB_REPO]?.takeIf { it.isNotBlank() } ?: "mayankg900/Browser-movie-",
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
         )
     }
 
@@ -69,8 +95,52 @@ class SettingsStore(private val context: Context) {
         context.aeroDataStore.edit { it[Keys.MAX_CONCURRENT] = maxConcurrent.coerceIn(1, 6) }
     }
 
+    suspend fun setParallelSocketsEnabled(enabled: Boolean) {
+        context.aeroDataStore.edit { it[Keys.PARALLEL_SOCKETS] = enabled }
+    }
+
+    suspend fun setDynamicStealingEnabled(enabled: Boolean) {
+        context.aeroDataStore.edit { it[Keys.DYNAMIC_STEALING] = enabled }
+    }
+
+    suspend fun setStabilityLockEnabled(enabled: Boolean) {
+        context.aeroDataStore.edit { it[Keys.STABILITY_LOCK] = enabled }
+    }
+
     suspend fun setAdShieldEnabled(enabled: Boolean) {
         context.aeroDataStore.edit { it[Keys.AD_SHIELD] = enabled }
+    }
+
+    suspend fun setPopupBlockEnabled(enabled: Boolean) {
+        context.aeroDataStore.edit { it[Keys.POPUP_BLOCK] = enabled }
+    }
+
+    suspend fun setRedirectBlockEnabled(enabled: Boolean) {
+        context.aeroDataStore.edit { it[Keys.REDIRECT_BLOCK] = enabled }
+    }
+
+    suspend fun setAntiOverlayEnabled(enabled: Boolean) {
+        context.aeroDataStore.edit { it[Keys.ANTI_OVERLAY] = enabled }
+    }
+
+    suspend fun setRedirectGuardMode(mode: RedirectGuardMode) {
+        context.aeroDataStore.edit { it[Keys.REDIRECT_MODE] = mode.name }
+    }
+
+    suspend fun addTrustedHost(hostOrUrl: String) {
+        val root = AdShield.extractRootDomain(hostOrUrl)
+        if (root.isBlank()) return
+        context.aeroDataStore.edit { prefs ->
+            val current = prefs[Keys.TRUSTED_HOSTS] ?: emptySet()
+            prefs[Keys.TRUSTED_HOSTS] = current + root
+        }
+    }
+
+    suspend fun removeTrustedHost(host: String) {
+        context.aeroDataStore.edit { prefs ->
+            val current = prefs[Keys.TRUSTED_HOSTS] ?: emptySet()
+            prefs[Keys.TRUSTED_HOSTS] = current - host
+        }
     }
 
     suspend fun setAutoSniffEnabled(enabled: Boolean) {
@@ -95,5 +165,13 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setAutoExport(enabled: Boolean) {
         context.aeroDataStore.edit { it[Keys.AUTO_EXPORT] = enabled }
+    }
+
+    suspend fun setGithubRepo(repo: String) {
+        context.aeroDataStore.edit { it[Keys.GITHUB_REPO] = repo.trim() }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.aeroDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
     }
 }

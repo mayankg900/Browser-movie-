@@ -66,6 +66,9 @@ fun DownloadsScreen(
     downloads: List<DownloadWithSegments>,
     selectedFilter: DownloadFilter,
     aggregateSpeedBps: Long,
+    peakSpeedBps: Long,
+    stabilityPercent: Int,
+    autoRecoveriesCount: Int,
     speedHistory: List<Long>,
     defaultThreads: Int,
     onSelectFilter: (DownloadFilter) -> Unit,
@@ -210,6 +213,15 @@ fun DownloadsScreen(
                                     color = CyanPrimary,
                                     modifier = Modifier.padding(bottom = 4.dp)
                                 )
+                                if (peakSpeedBps > 0L) {
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        text = "Peak ${FormatUtils.formatSpeed(peakSpeedBps)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextMuted,
+                                        modifier = Modifier.padding(bottom = 5.dp)
+                                    )
+                                }
                             }
                         }
                         StatusPill(
@@ -223,6 +235,34 @@ fun DownloadsScreen(
                         samples = speedHistory,
                         height = 68.dp
                     )
+                    if (stabilityPercent >= 0 || autoRecoveriesCount > 0) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (stabilityPercent >= 0) {
+                                val stabColor = when {
+                                    stabilityPercent >= 75 -> com.example.ui.theme.EmeraldSuccess
+                                    stabilityPercent >= 45 -> AmberWarning
+                                    else -> com.example.ui.theme.CoralError
+                                }
+                                Text(
+                                    text = "$stabilityPercent% STABLE",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = stabColor
+                                )
+                            }
+                            if (autoRecoveriesCount > 0) {
+                                Text(
+                                    text = "$autoRecoveriesCount stall socket(s) recovered",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

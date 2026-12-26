@@ -59,6 +59,18 @@ interface DownloadDao {
     )
     suspend fun markCompleted(id: Long, finalBytes: Long, mediaStoreUri: String, completedAt: Long)
 
+    @Query(
+        "UPDATE downloads SET securityStatus = :status, securityScore = :score, securitySummary = :summary, sha256Hash = :sha256, securityFindings = :findings WHERE id = :id"
+    )
+    suspend fun updateSecurityScan(
+        id: Long,
+        status: String,
+        score: Int,
+        summary: String,
+        sha256: String,
+        findings: String
+    )
+
     @Query("DELETE FROM downloads WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -77,6 +89,17 @@ interface DownloadDao {
     suspend fun updateSegmentProgress(
         downloadId: Long,
         segmentIndex: Int,
+        downloaded: Long,
+        status: String
+    )
+
+    @Query(
+        "UPDATE download_segments SET endByte = :endByte, downloadedBytes = :downloaded, status = :status WHERE downloadId = :downloadId AND segmentIndex = :segmentIndex"
+    )
+    suspend fun updateSegmentBoundsAndProgress(
+        downloadId: Long,
+        segmentIndex: Int,
+        endByte: Long,
         downloaded: Long,
         status: String
     )

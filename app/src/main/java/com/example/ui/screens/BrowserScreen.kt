@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Message
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -55,6 +56,8 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,6 +73,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,6 +96,9 @@ import com.example.engine.AdShield
 import com.example.engine.FormatUtils
 import com.example.engine.MediaSniffer
 import com.example.engine.NetworkClientProvider
+import com.example.engine.PendingRedirectPrompt
+import com.example.engine.RedirectDecision
+import com.example.engine.ShieldEventType
 import com.example.ui.components.GlassCard
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CyanPrimary
@@ -107,6 +114,15 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VioletSecondary
 import java.io.ByteArrayInputStream
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+
+private class TabShieldTracker {
+    val lastUserLinkTapMs = AtomicLong(0L)
+    val lastOverlayBlockedMs = AtomicLong(0L)
+    @Volatile
+    var lastUserLinkHref: String = ""
+}
 
 @Composable
 fun BrowserScreen(
@@ -116,7 +132,9 @@ fun BrowserScreen(
     settings: AppSettings,
     sniffedMediaMap: Map<String, List<SniffedMedia>>,
     pendingNavigation: Pair<String, String>?,
+    allowedOnceRedirect: Pair<String, String>?,
     onConsumePendingNavigation: () -> Unit,
+    onConsumeAllowedOnceRedirect: () -> Unit,
     onSelectTab: (String) -> Unit,
     onAddTab: () -> Unit,
     onCloseTab: (String) -> Unit,
@@ -130,9 +148,10 @@ fun BrowserScreen(
         canGoBack: Boolean?,
         canGoForward: Boolean?
     ) -> Unit,
-    onIncrementBlocked: (String) -> Unit,
+    onRecordShieldEvent: (tabId: String, url: String, reason: String, type: ShieldEventType) -> Unit,
+    onRequestRedirectPermission: (PendingRedirectPrompt) -> Unit,
+    onOpenShieldSheet: () -> Unit,
     onToggleTabDesktopMode: (String) -> Unit,
-    onToggleAdShield: (Boolean) -> Unit,
     onToggleBookmark: (title: String, url: String) -> Unit,
     onRecordHistory: (title: String, url: String) -> Unit,
     onSniffedMedia: (tabId: String, media: SniffedMedia) -> Unit,
@@ -145,13 +164,16 @@ fun BrowserScreen(
     val focusManager = LocalFocusManager.current
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
     val webViews = remember { mutableStateMapOf<String, WebView>() }
+    val shieldTrackers = remember { mutableStateMapOf<String, TabShieldTracker>() }
+    val latestSettings by rememberUpdatedState(settings)
+    val latestAllowedOnce by rememberUpdatedState(allowedOnceRedirect)
+
     var addressInput by remember(activeTab.id, activeTab.url) { mutableStateOf(activeTab.url) }
     var isEditingAddress by remember { mutableStateOf(false) }
 
     val activeSniffed = sniffedMediaMap[activeTab.id].orEmpty()
     val isCurrentBookmarked = bookmarks.any { it.url == activeTab.url }
 
-    // Execute explicit navigation triggers from Home or Omnibox
     LaunchedEffect(pendingNavigation) {
         if (pendingNavigation != null) {
             val (tabId, url) = pendingNavigation
@@ -160,7 +182,6 @@ fun BrowserScreen(
         }
     }
 
-    // Apply desktop mode changes live
     LaunchedEffect(activeTab.id, activeTab.desktopMode) {
         val wv = webViews[activeTab.id] ?: return@LaunchedEffect
         val targetUa = if (activeTab.desktopMode) {
@@ -175,11 +196,26 @@ fun BrowserScreen(
         }
     }
 
-    // Clean up closed tabs
+    // Live-sync AdBlock / Popup Block / Overlay Killer toggles to active pages without reloading
+    LaunchedEffect(
+        activeTab.id,
+        settings.adShieldEnabled,
+        settings.popupBlockEnabled,
+        settings.antiOverlayEnabled
+    ) {
+        val js = AdShield.buildFlagSyncScript(
+            adBlockEnabled = settings.adShieldEnabled,
+            popupBlockEnabled = settings.popupBlockEnabled,
+            overlayKillEnabled = settings.antiOverlayEnabled
+        )
+        webViews[activeTab.id]?.evaluateJavascript(js, null)
+    }
+
     LaunchedEffect(tabs) {
         val liveIds = tabs.map { it.id }.toSet()
         val deadKeys = webViews.keys.filterNot { it in liveIds }
         deadKeys.forEach { id ->
+            shieldTrackers.remove(id)
             webViews.remove(id)?.apply {
                 stopLoading()
                 destroy()
@@ -196,6 +232,7 @@ fun BrowserScreen(
                 }
             }
             webViews.clear()
+            shieldTrackers.clear()
         }
     }
 
@@ -413,7 +450,6 @@ fun BrowserScreen(
             }
         }
 
-        // Loading Progress Line
         AnimatedVisibility(visible = activeTab.isLoading && activeTab.progress in 1..99) {
             LinearProgressIndicator(
                 progress = { activeTab.progress / 100f },
@@ -435,22 +471,33 @@ fun BrowserScreen(
             key(activeTab.id) {
                 AndroidView(
                     factory = { ctx ->
+                        val tracker = shieldTrackers.getOrPut(activeTab.id) { TabShieldTracker() }
                         webViews[activeTab.id] ?: createConfiguredWebView(
                             context = ctx,
                             tabId = activeTab.id,
                             initialUrl = activeTab.url,
                             desktopMode = activeTab.desktopMode,
-                            adShieldEnabled = { settings.adShieldEnabled },
+                            tracker = tracker,
+                            currentSettings = { latestSettings },
+                            consumeAllowedOnce = { url ->
+                                val allowed = latestAllowedOnce
+                                if (allowed != null && allowed.first == activeTab.id && allowed.second == url) {
+                                    onConsumeAllowedOnceRedirect()
+                                    true
+                                } else {
+                                    false
+                                }
+                            },
                             onUpdateTabState = onUpdateTabState,
-                            onIncrementBlocked = onIncrementBlocked,
+                            onRecordShieldEvent = onRecordShieldEvent,
+                            onRequestRedirectPermission = onRequestRedirectPermission,
                             onRecordHistory = onRecordHistory,
                             onSniffedMedia = onSniffedMedia,
                             onInterceptDownload = onInterceptDownload
                         ).also { webViews[activeTab.id] = it }
                     },
                     update = { view ->
-                        val parent = view.parent as? ViewGroup
-                        if (parent == null) {
+                        if (view.parent == null) {
                             view.layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -461,7 +508,6 @@ fun BrowserScreen(
                 )
             }
 
-            // Floating 1DM-style Media Sniffer Badge
             if (activeSniffed.isNotEmpty() || settings.autoSniffEnabled) {
                 FloatingActionButton(
                     onClick = onOpenSniffedSheet,
@@ -494,7 +540,7 @@ fun BrowserScreen(
             }
         }
 
-        // Sleek Browser Bottom Control Strip
+        // Sleek Browser Bottom Control Strip with Live Shield Counter Badge
         GlassCard(
             modifier = Modifier
                 .fillMaxWidth()
@@ -542,14 +588,30 @@ fun BrowserScreen(
                     )
                 }
                 IconButton(
-                    onClick = { onToggleAdShield(!settings.adShieldEnabled) },
-                    modifier = Modifier.testTag("browser_shield_toggle")
+                    onClick = onOpenShieldSheet,
+                    modifier = Modifier.testTag("browser_shield_inspector_button")
                 ) {
-                    Icon(
-                        imageVector = if (settings.adShieldEnabled) Icons.Rounded.Shield else Icons.Outlined.Shield,
-                        contentDescription = "Toggle Ad Shield",
-                        tint = if (settings.adShieldEnabled) EmeraldSuccess else TextMuted
-                    )
+                    BadgedBox(
+                        badge = {
+                            if (activeTab.blockedCount > 0) {
+                                Badge(
+                                    containerColor = EmeraldSuccess,
+                                    contentColor = TextOnAccent
+                                ) {
+                                    Text(
+                                        text = if (activeTab.blockedCount > 99) "99+" else "${activeTab.blockedCount}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (settings.adShieldEnabled) Icons.Rounded.Shield else Icons.Outlined.Shield,
+                            contentDescription = "Open AdBlock & Redirect Shield",
+                            tint = if (settings.adShieldEnabled) EmeraldSuccess else TextMuted
+                        )
+                    }
                 }
                 IconButton(
                     onClick = { onToggleTabDesktopMode(activeTab.id) },
@@ -599,13 +661,15 @@ fun BrowserScreen(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 private fun createConfiguredWebView(
     context: android.content.Context,
     tabId: String,
     initialUrl: String,
     desktopMode: Boolean,
-    adShieldEnabled: () -> Boolean,
+    tracker: TabShieldTracker,
+    currentSettings: () -> AppSettings,
+    consumeAllowedOnce: (String) -> Boolean,
     onUpdateTabState: (
         tabId: String,
         url: String?,
@@ -615,7 +679,8 @@ private fun createConfiguredWebView(
         canGoBack: Boolean?,
         canGoForward: Boolean?
     ) -> Unit,
-    onIncrementBlocked: (String) -> Unit,
+    onRecordShieldEvent: (tabId: String, url: String, reason: String, type: ShieldEventType) -> Unit,
+    onRequestRedirectPermission: (PendingRedirectPrompt) -> Unit,
     onRecordHistory: (title: String, url: String) -> Unit,
     onSniffedMedia: (tabId: String, media: SniffedMedia) -> Unit,
     onInterceptDownload: (PendingDownloadRequest) -> Unit
@@ -645,22 +710,56 @@ private fun createConfiguredWebView(
             }
         }
 
+        // Minimal, safe JS bridge reporting only shield trap & user tap telemetry
+        addJavascriptInterface(
+            object {
+                @JavascriptInterface
+                fun onShieldEvent(type: String, detail: String) {
+                    val now = System.currentTimeMillis()
+                    post {
+                        when (type) {
+                            "overlay" -> {
+                                tracker.lastOverlayBlockedMs.set(now)
+                                onRecordShieldEvent(
+                                    tabId,
+                                    detail,
+                                    "Neutralized invisible overlay click-trap",
+                                    ShieldEventType.OVERLAY_TRAP
+                                )
+                            }
+                            "popup" -> {
+                                onRecordShieldEvent(
+                                    tabId,
+                                    detail,
+                                    "Blocked scripted popup / synthetic redirect",
+                                    ShieldEventType.POPUP_BLOCKED
+                                )
+                            }
+                            "user_link_tap" -> {
+                                tracker.lastUserLinkTapMs.set(now)
+                                tracker.lastUserLinkHref = detail
+                            }
+                        }
+                    }
+                }
+            },
+            "AeroShieldBridge"
+        )
+
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
                 val targetUrl = request?.url?.toString().orEmpty()
-                if (!FormatUtils.isSafeHttpUrl(targetUrl)) {
-                    // Block non-HTTP(S) ad redirects & intent hijacks
-                    onIncrementBlocked(tabId)
-                    return true
-                }
-                if (adShieldEnabled() && AdShield.shouldBlock(targetUrl)) {
-                    onIncrementBlocked(tabId)
-                    return true
-                }
-                if (MediaSniffer.isDownloadableFileUrl(targetUrl) && !targetUrl.contains(".m3u8")) {
+                if (targetUrl.isBlank()) return true
+
+                // Always allow direct downloadable files into the multi-thread download sheet
+                if (FormatUtils.isSafeHttpUrl(targetUrl) &&
+                    MediaSniffer.isDownloadableFileUrl(targetUrl) &&
+                    !targetUrl.contains(".m3u8") &&
+                    !AdShield.shouldBlock(targetUrl)
+                ) {
                     val cookies = CookieManager.getInstance().getCookie(targetUrl).orEmpty()
                     onInterceptDownload(
                         PendingDownloadRequest(
@@ -673,7 +772,94 @@ private fun createConfiguredWebView(
                     )
                     return true
                 }
-                return false
+
+                // Allow explicit one-time user permission bypass
+                if (consumeAllowedOnce(targetUrl)) {
+                    return false
+                }
+
+                val cfg = currentSettings()
+                if (!FormatUtils.isSafeHttpUrl(targetUrl)) {
+                    if (cfg.redirectBlockEnabled || cfg.popupBlockEnabled) {
+                        onRecordShieldEvent(
+                            tabId,
+                            targetUrl,
+                            "Blocked non-web app scheme redirect",
+                            ShieldEventType.SPAM_REDIRECT
+                        )
+                    }
+                    return true
+                }
+
+                // If Redirect Blocker is disabled, only block explicit known ad/spam networks when AdBlock is ON
+                if (!cfg.redirectBlockEnabled) {
+                    if (cfg.adShieldEnabled && AdShield.shouldBlock(targetUrl, isMainFrame = true)) {
+                        onRecordShieldEvent(
+                            tabId,
+                            targetUrl,
+                            "Blocked ad/popunder domain",
+                            ShieldEventType.AD_TRACKER
+                        )
+                        return true
+                    }
+                    return false
+                }
+
+                val now = System.currentTimeMillis()
+                val recentLinkTap = (now - tracker.lastUserLinkTapMs.get()) < 2200L &&
+                    (tracker.lastUserLinkHref.isBlank() ||
+                        AdShield.isSameSite(tracker.lastUserLinkHref, targetUrl))
+                val overlayJustBlocked = (now - tracker.lastOverlayBlockedMs.get()) < 2200L
+                val hitType = view?.hitTestResult?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
+                val hitIsLink = hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                    hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+
+                val decision = AdShield.classifyRedirect(
+                    currentUrl = view?.url.orEmpty(),
+                    targetUrl = targetUrl,
+                    mode = cfg.redirectGuardMode,
+                    trustedHosts = cfg.trustedHosts,
+                    hasGesture = request?.hasGesture() ?: false,
+                    isServerRedirect = request?.isRedirect ?: false,
+                    recentUserLinkTap = recentLinkTap,
+                    recentHitTestIsLink = hitIsLink,
+                    overlayRecentlyBlocked = overlayJustBlocked
+                )
+
+                return when (decision) {
+                    RedirectDecision.Allow -> false
+                    is RedirectDecision.BlockSpam -> {
+                        onRecordShieldEvent(
+                            tabId,
+                            targetUrl,
+                            decision.reason,
+                            ShieldEventType.SPAM_REDIRECT
+                        )
+                        true
+                    }
+                    is RedirectDecision.Prompt -> {
+                        onRecordShieldEvent(
+                            tabId,
+                            targetUrl,
+                            decision.reason,
+                            if (decision.isSuspicious) ShieldEventType.SPAM_REDIRECT else ShieldEventType.CROSS_SITE_PROMPT
+                        )
+                        onRequestRedirectPermission(
+                            PendingRedirectPrompt(
+                                id = UUID.randomUUID().toString(),
+                                tabId = tabId,
+                                fromHost = AdShield.extractHost(view?.url.orEmpty()),
+                                targetUrl = targetUrl,
+                                targetHost = AdShield.extractHost(targetUrl).ifBlank { targetUrl },
+                                isSuspicious = decision.isSuspicious,
+                                reason = decision.reason,
+                                hasGesture = request?.hasGesture() ?: false,
+                                isServerRedirect = request?.isRedirect ?: false
+                            )
+                        )
+                        true
+                    }
+                }
             }
 
             override fun shouldInterceptRequest(
@@ -681,8 +867,17 @@ private fun createConfiguredWebView(
                 request: WebResourceRequest?
             ): WebResourceResponse? {
                 val reqUrl = request?.url?.toString().orEmpty()
-                if (adShieldEnabled() && AdShield.shouldBlock(reqUrl)) {
-                    onIncrementBlocked(tabId)
+                val cfg = currentSettings()
+                val isMain = request?.isForMainFrame ?: false
+                if (cfg.adShieldEnabled && AdShield.shouldBlock(reqUrl, isMainFrame = isMain)) {
+                    view?.post {
+                        onRecordShieldEvent(
+                            tabId,
+                            reqUrl,
+                            "Blocked ad/tracker resource",
+                            ShieldEventType.AD_TRACKER
+                        )
+                    }
                     return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 val sniffed = MediaSniffer.sniff(
@@ -699,28 +894,40 @@ private fun createConfiguredWebView(
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                onUpdateTabState(
-                    tabId,
-                    url,
-                    null,
-                    true,
-                    10,
-                    view?.canGoBack(),
-                    view?.canGoForward()
+                onUpdateTabState(tabId, url, null, true, 10, view?.canGoBack(), view?.canGoForward())
+                val cfg = currentSettings()
+                view?.evaluateJavascript(
+                    AdShield.buildFlagSyncScript(
+                        cfg.adShieldEnabled,
+                        cfg.popupBlockEnabled,
+                        cfg.antiOverlayEnabled
+                    ),
+                    null
                 )
+                view?.evaluateJavascript(AdShield.SHIELD_SCRIPT, null)
+                if (cfg.adShieldEnabled) {
+                    val cssJs = AdShield.dynamicFilterEngine?.cosmeticCssInjectionScript().orEmpty()
+                    if (cssJs.isNotBlank()) view?.evaluateJavascript(cssJs, null)
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 val pageTitle = view?.title
-                onUpdateTabState(
-                    tabId,
-                    url,
-                    pageTitle,
-                    false,
-                    100,
-                    view?.canGoBack(),
-                    view?.canGoForward()
+                onUpdateTabState(tabId, url, pageTitle, false, 100, view?.canGoBack(), view?.canGoForward())
+                val cfg = currentSettings()
+                view?.evaluateJavascript(
+                    AdShield.buildFlagSyncScript(
+                        cfg.adShieldEnabled,
+                        cfg.popupBlockEnabled,
+                        cfg.antiOverlayEnabled
+                    ),
+                    null
                 )
+                view?.evaluateJavascript(AdShield.SHIELD_SCRIPT, null)
+                if (cfg.adShieldEnabled) {
+                    val cssJs = AdShield.dynamicFilterEngine?.cosmeticCssInjectionScript().orEmpty()
+                    if (cssJs.isNotBlank()) view?.evaluateJavascript(cssJs, null)
+                }
                 if (!url.isNullOrBlank()) {
                     onRecordHistory(pageTitle.orEmpty(), url)
                 }
@@ -750,16 +957,27 @@ private fun createConfiguredWebView(
                 isUserGesture: Boolean,
                 resultMsg: Message?
             ): Boolean {
-                // Prevent unwanted popunder ad windows
-                if (adShieldEnabled()) {
-                    onIncrementBlocked(tabId)
+                val cfg = currentSettings()
+                if (cfg.popupBlockEnabled) {
+                    onRecordShieldEvent(
+                        tabId,
+                        view?.url.orEmpty(),
+                        "Blocked popup window attempt",
+                        ShieldEventType.POPUP_BLOCKED
+                    )
+                    return false
                 }
+                // Popup blocker is turned off: load safely in current tab instead of dropping
                 return false
             }
         }
 
         setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
             if (!FormatUtils.isSafeHttpUrl(url)) return@setDownloadListener
+            if (currentSettings().adShieldEnabled && AdShield.shouldBlock(url)) {
+                onRecordShieldEvent(tabId, url, "Blocked malicious ad download", ShieldEventType.AD_TRACKER)
+                return@setDownloadListener
+            }
             val cookies = CookieManager.getInstance().getCookie(url).orEmpty()
             val fileName = FormatUtils.extractFileName(url, contentDisposition, mimeType)
             onInterceptDownload(

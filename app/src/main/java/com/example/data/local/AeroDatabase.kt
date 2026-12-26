@@ -5,6 +5,9 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+
 @Database(
     entities = [
         DownloadEntity::class,
@@ -12,7 +15,7 @@ import androidx.room.RoomDatabase
         BookmarkEntity::class,
         HistoryEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AeroDatabase : RoomDatabase() {
@@ -21,6 +24,16 @@ abstract class AeroDatabase : RoomDatabase() {
     abstract fun historyDao(): HistoryDao
 
     companion object {
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN securityStatus TEXT NOT NULL DEFAULT 'UNSCANNED'")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN securityScore INTEGER NOT NULL DEFAULT -1")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN securitySummary TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN sha256Hash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN securityFindings TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AeroDatabase? = null
 
@@ -30,7 +43,10 @@ abstract class AeroDatabase : RoomDatabase() {
                     context.applicationContext,
                     AeroDatabase::class.java,
                     "aerodl.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

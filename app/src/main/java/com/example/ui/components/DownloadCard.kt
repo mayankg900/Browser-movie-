@@ -171,6 +171,33 @@ fun DownloadCard(
                                 )
                             }
                         }
+                        if (isCompleted && entity.securityVerdict != com.example.engine.SecurityVerdict.UNSCANNED) {
+                            val secColor = when (entity.securityVerdict) {
+                                com.example.engine.SecurityVerdict.CLEAN -> EmeraldSuccess
+                                com.example.engine.SecurityVerdict.CAUTION -> AmberWarning
+                                com.example.engine.SecurityVerdict.DANGEROUS -> CoralError
+                                else -> CyanPrimary
+                            }
+                            val secLabel = when (entity.securityVerdict) {
+                                com.example.engine.SecurityVerdict.CLEAN -> "SAFE"
+                                com.example.engine.SecurityVerdict.CAUTION -> "CAUTION"
+                                com.example.engine.SecurityVerdict.DANGEROUS -> "RISK"
+                                com.example.engine.SecurityVerdict.SCANNING -> "SCAN"
+                                else -> ""
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = secColor.copy(alpha = 0.16f),
+                                border = BorderStroke(0.5.dp, secColor.copy(alpha = 0.45f))
+                            ) {
+                                Text(
+                                    text = secLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = secColor,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         Text(
                             text = FormatUtils.formatHost(entity.url),
                             style = MaterialTheme.typography.bodySmall,

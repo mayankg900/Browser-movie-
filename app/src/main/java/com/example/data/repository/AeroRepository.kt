@@ -13,6 +13,7 @@ import com.example.data.model.AppSettings
 import com.example.data.model.BoostProfile
 import com.example.data.model.PresetSites
 import com.example.data.model.SearchEngine
+import com.example.engine.RedirectGuardMode
 import kotlinx.coroutines.flow.Flow
 
 class AeroRepository(
@@ -81,6 +82,15 @@ class AeroRepository(
     suspend fun markDownloadCompleted(id: Long, finalBytes: Long, mediaStoreUri: String) =
         downloadDao.markCompleted(id, finalBytes, mediaStoreUri, System.currentTimeMillis())
 
+    suspend fun updateSecurityScan(
+        id: Long,
+        status: String,
+        score: Int,
+        summary: String,
+        sha256: String,
+        findings: String
+    ) = downloadDao.updateSecurityScan(id, status, score, summary, sha256, findings)
+
     suspend fun replaceSegments(downloadId: Long, segments: List<DownloadSegmentEntity>) {
         downloadDao.deleteSegmentsForDownload(downloadId)
         downloadDao.insertSegments(segments)
@@ -92,6 +102,14 @@ class AeroRepository(
         downloaded: Long,
         status: String
     ) = downloadDao.updateSegmentProgress(downloadId, segmentIndex, downloaded, status)
+
+    suspend fun updateSegmentBoundsAndProgress(
+        downloadId: Long,
+        segmentIndex: Int,
+        endByte: Long,
+        downloaded: Long,
+        status: String
+    ) = downloadDao.updateSegmentBoundsAndProgress(downloadId, segmentIndex, endByte, downloaded, status)
 
     suspend fun getSegments(downloadId: Long): List<DownloadSegmentEntity> =
         downloadDao.getSegmentsForDownload(downloadId)
@@ -133,11 +151,22 @@ class AeroRepository(
     suspend fun setBoostProfile(profile: BoostProfile) = settingsStore.setBoostProfile(profile)
     suspend fun setDefaultThreads(threads: Int) = settingsStore.setDefaultThreads(threads)
     suspend fun setMaxConcurrent(maxConcurrent: Int) = settingsStore.setMaxConcurrent(maxConcurrent)
+    suspend fun setParallelSocketsEnabled(enabled: Boolean) = settingsStore.setParallelSocketsEnabled(enabled)
+    suspend fun setDynamicStealingEnabled(enabled: Boolean) = settingsStore.setDynamicStealingEnabled(enabled)
+    suspend fun setStabilityLockEnabled(enabled: Boolean) = settingsStore.setStabilityLockEnabled(enabled)
     suspend fun setAdShieldEnabled(enabled: Boolean) = settingsStore.setAdShieldEnabled(enabled)
+    suspend fun setPopupBlockEnabled(enabled: Boolean) = settingsStore.setPopupBlockEnabled(enabled)
+    suspend fun setRedirectBlockEnabled(enabled: Boolean) = settingsStore.setRedirectBlockEnabled(enabled)
+    suspend fun setAntiOverlayEnabled(enabled: Boolean) = settingsStore.setAntiOverlayEnabled(enabled)
+    suspend fun setRedirectGuardMode(mode: RedirectGuardMode) = settingsStore.setRedirectGuardMode(mode)
+    suspend fun addTrustedHost(hostOrUrl: String) = settingsStore.addTrustedHost(hostOrUrl)
+    suspend fun removeTrustedHost(host: String) = settingsStore.removeTrustedHost(host)
     suspend fun setAutoSniffEnabled(enabled: Boolean) = settingsStore.setAutoSniffEnabled(enabled)
     suspend fun setWifiOnly(enabled: Boolean) = settingsStore.setWifiOnly(enabled)
     suspend fun setDesktopModeDefault(enabled: Boolean) = settingsStore.setDesktopModeDefault(enabled)
     suspend fun setSpeedLimitKbPerSec(limitKb: Int) = settingsStore.setSpeedLimitKbPerSec(limitKb)
     suspend fun setSearchEngine(engine: SearchEngine) = settingsStore.setSearchEngine(engine)
     suspend fun setAutoExport(enabled: Boolean) = settingsStore.setAutoExport(enabled)
+    suspend fun setGithubRepo(repo: String) = settingsStore.setGithubRepo(repo)
+    suspend fun setAutoCheckUpdates(enabled: Boolean) = settingsStore.setAutoCheckUpdates(enabled)
 }

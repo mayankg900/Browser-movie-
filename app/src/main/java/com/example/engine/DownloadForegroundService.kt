@@ -15,15 +15,18 @@ import com.example.MainActivity
 import com.example.R
 
 class DownloadForegroundService : Service() {
+    private var powerLockManager: DownloadPowerLockManager? = null
 
     override fun onCreate() {
         super.onCreate()
+        powerLockManager = DownloadPowerLockManager(this)
         createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                powerLockManager?.release()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -33,6 +36,14 @@ class DownloadForegroundService : Service() {
                 val speedBps = intent?.getLongExtra(EXTRA_SPEED_BPS, 0L) ?: 0L
                 val progress = intent?.getIntExtra(EXTRA_PROGRESS, -1) ?: -1
                 val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Downloading"
+                val holdPowerLock = intent?.getBooleanExtra(EXTRA_STABILITY_LOCK, true) ?: true
+
+                if (holdPowerLock && activeCount > 0) {
+                    powerLockManager?.acquire()
+                } else {
+                    powerLockManager?.release()
+                }
+
                 val notification = buildNotification(title, activeCount, speedBps, progress)
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -47,6 +58,11 @@ class DownloadForegroundService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        powerLockManager?.release()
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -112,13 +128,15 @@ class DownloadForegroundService : Service() {
         private const val EXTRA_SPEED_BPS = "speed_bps"
         private const val EXTRA_PROGRESS = "progress"
         private const val EXTRA_TITLE = "title"
+        private const val EXTRA_STABILITY_LOCK = "stability_lock"
 
         fun update(
             context: Context,
             title: String,
             activeCount: Int,
             speedBps: Long,
-            progress: Int
+            progress: Int,
+            holdPowerLock: Boolean = true
         ) {
             val intent = Intent(context, DownloadForegroundService::class.java).apply {
                 action = ACTION_UPDATE
@@ -126,6 +144,7 @@ class DownloadForegroundService : Service() {
                 putExtra(EXTRA_ACTIVE_COUNT, activeCount)
                 putExtra(EXTRA_SPEED_BPS, speedBps)
                 putExtra(EXTRA_PROGRESS, progress)
+                putExtra(EXTRA_STABILITY_LOCK, holdPowerLock)
             }
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

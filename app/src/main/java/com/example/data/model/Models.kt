@@ -1,5 +1,7 @@
 package com.example.data.model
 
+import com.example.engine.RedirectGuardMode
+
 enum class DownloadStatus {
     QUEUED,
     PROBING,
@@ -81,20 +83,32 @@ data class NetworkStatus(
     val downstreamKbps: Int = 0,
     val upstreamKbps: Int = 0,
     val isUnmetered: Boolean = false,
-    val isVpn: Boolean = false
+    val isVpn: Boolean = false,
+    val liveRxBps: Long = 0L,
+    val liveTxBps: Long = 0L
 )
 
 data class AppSettings(
     val boostProfile: BoostProfile = BoostProfile.TURBO,
     val defaultThreads: Int = 8,
     val maxConcurrentDownloads: Int = 3,
+    val parallelSocketsEnabled: Boolean = true,
+    val dynamicStealingEnabled: Boolean = true,
+    val stabilityLockEnabled: Boolean = true,
     val adShieldEnabled: Boolean = true,
+    val popupBlockEnabled: Boolean = true,
+    val redirectBlockEnabled: Boolean = true,
+    val antiOverlayEnabled: Boolean = true,
+    val redirectGuardMode: RedirectGuardMode = RedirectGuardMode.SMART,
+    val trustedHosts: Set<String> = emptySet(),
     val autoSniffEnabled: Boolean = true,
     val wifiOnly: Boolean = false,
     val desktopModeDefault: Boolean = false,
     val speedLimitKbPerSec: Int = 0,
     val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
-    val autoExportToDownloads: Boolean = true
+    val autoExportToDownloads: Boolean = true,
+    val githubRepo: String = "mayankg900/Browser-movie-",
+    val autoCheckUpdates: Boolean = true
 )
 
 data class PendingDownloadRequest(

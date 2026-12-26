@@ -50,14 +50,33 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.model.AppSettings
 import com.example.data.model.BoostProfile
 import com.example.data.model.NetworkStatus
 import com.example.data.model.PingResult
 import com.example.data.model.SearchEngine
+import com.example.engine.FormatUtils
 import com.example.engine.NetworkClientProvider
+import com.example.engine.RedirectGuardMode
+import com.example.engine.UpdateCheckResult
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SystemUpdateAlt
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.example.engine.SpeedBenchmarkState
+import com.example.engine.SpeedTestPhase
 import com.example.ui.components.GlassCard
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.SpeedSparkline
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CoralError
@@ -71,6 +90,7 @@ import com.example.ui.theme.TextOnAccent
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VioletSecondary
+import java.util.Locale
 
 @Composable
 fun BoostScreen(
@@ -78,19 +98,34 @@ fun BoostScreen(
     networkStatus: NetworkStatus,
     pingResults: List<PingResult>,
     isPinging: Boolean,
+    speedBenchmark: SpeedBenchmarkState,
     historyCount: Int,
+    onStartSpeedTest: () -> Unit,
+    onCancelSpeedTest: () -> Unit,
     onRunLatencyTest: () -> Unit,
     onPreWarmPool: () -> Unit,
     onSelectProfile: (BoostProfile) -> Unit,
     onChangeThreads: (Int) -> Unit,
     onChangeMaxConcurrent: (Int) -> Unit,
+    onToggleParallelSockets: (Boolean) -> Unit,
+    onToggleDynamicStealing: (Boolean) -> Unit,
+    onToggleStabilityLock: (Boolean) -> Unit,
     onChangeSpeedLimitKb: (Int) -> Unit,
     onToggleAdShield: (Boolean) -> Unit,
+    onTogglePopupBlock: (Boolean) -> Unit,
+    onToggleRedirectBlock: (Boolean) -> Unit,
+    onToggleAntiOverlay: (Boolean) -> Unit,
+    onSelectRedirectMode: (RedirectGuardMode) -> Unit,
     onToggleAutoSniff: (Boolean) -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
     onToggleDesktopDefault: (Boolean) -> Unit,
     onToggleAutoExport: (Boolean) -> Unit,
     onSelectSearchEngine: (SearchEngine) -> Unit,
+    updateState: UpdateCheckResult,
+    onSaveGithubRepo: (String) -> Unit,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onCheckForUpdate: (String) -> Unit,
+    onDownloadUpdateApk: (UpdateCheckResult.UpdateAvailable) -> Unit,
     onClearCompleted: () -> Unit,
     onClearHistory: () -> Unit,
     contentPadding: PaddingValues
@@ -164,24 +199,20 @@ fun BoostScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         DiagStatTile(
-                            label = "LINK DOWN",
-                            value = if (networkStatus.downstreamKbps > 0) {
-                                "${networkStatus.downstreamKbps / 1000} Mbps"
-                            } else "--",
+                            label = "LIVE DOWN",
+                            value = FormatUtils.formatSpeed(networkStatus.liveRxBps),
                             accent = CyanPrimary,
                             modifier = Modifier.weight(1f)
                         )
                         DiagStatTile(
-                            label = "LINK UP",
-                            value = if (networkStatus.upstreamKbps > 0) {
-                                "${networkStatus.upstreamKbps / 1000} Mbps"
-                            } else "--",
+                            label = "LIVE UP",
+                            value = FormatUtils.formatSpeed(networkStatus.liveTxBps),
                             accent = VioletSecondary,
                             modifier = Modifier.weight(1f)
                         )
                         DiagStatTile(
-                            label = "HTTP POOL",
-                            value = "${NetworkClientProvider.totalConnections()} sock",
+                            label = "POOL / DNS",
+                            value = "${NetworkClientProvider.totalConnections()} / ${NetworkClientProvider.cachedDnsCount()}",
                             accent = EmeraldSuccess,
                             modifier = Modifier.weight(1f)
                         )
@@ -281,6 +312,17 @@ fun BoostScreen(
                     }
                 }
             }
+        }
+
+        // Flagship Real Download & Upload Speed Test Card
+        item {
+            SpeedBenchmarkCard(
+                state = speedBenchmark,
+                isConnected = networkStatus.isConnected,
+                useParallelSockets = settings.parallelSocketsEnabled,
+                onStart = onStartSpeedTest,
+                onCancel = onCancelSpeedTest
+            )
         }
 
         // Boost Profile Selector
@@ -408,6 +450,27 @@ fun BoostScreen(
                             }
                         }
                     }
+
+                    HorizontalDivider(color = GlassBorderBottom)
+
+                    SettingToggleRow(
+                        title = "Parallel TCP Sockets (HTTP/1.1)",
+                        subtitle = "Bypasses HTTP/2 single-socket throttling on movie CDNs",
+                        checked = settings.parallelSocketsEnabled,
+                        onCheckedChange = onToggleParallelSockets
+                    )
+                    SettingToggleRow(
+                        title = "Dynamic Work-Stealing",
+                        subtitle = "Splits slow tail segments automatically like IDM/1DM",
+                        checked = settings.dynamicStealingEnabled,
+                        onCheckedChange = onToggleDynamicStealing
+                    )
+                    SettingToggleRow(
+                        title = "Speed Stability Lock",
+                        subtitle = "Low-latency Wi-Fi/CPU lock + stall socket auto-recovery",
+                        checked = settings.stabilityLockEnabled,
+                        onCheckedChange = onToggleStabilityLock
+                    )
                 }
             }
         }
@@ -429,10 +492,60 @@ fun BoostScreen(
 
                     SettingToggleRow(
                         title = "Ad & Popup Shield",
-                        subtitle = "Block known ad trackers and popup windows",
+                        subtitle = "Block 150+ ad trackers without breaking sites",
                         checked = settings.adShieldEnabled,
                         onCheckedChange = onToggleAdShield
                     )
+                    SettingToggleRow(
+                        title = "Popup Blocker",
+                        subtitle = "Stop window.open() popups & hidden synthetic clicks",
+                        checked = settings.popupBlockEnabled,
+                        onCheckedChange = onTogglePopupBlock
+                    )
+                    SettingToggleRow(
+                        title = "Redirect Blocker",
+                        subtitle = "Block or ask permission on cross-site redirects",
+                        checked = settings.redirectBlockEnabled,
+                        onCheckedChange = onToggleRedirectBlock
+                    )
+                    SettingToggleRow(
+                        title = "Anti-Overlay Trap Killer",
+                        subtitle = "Neutralize invisible clickjacking layers on pages",
+                        checked = settings.antiOverlayEnabled,
+                        onCheckedChange = onToggleAntiOverlay
+                    )
+                    if (settings.redirectBlockEnabled) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("Redirect Guard Mode", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            RedirectGuardMode.entries.forEach { mode ->
+                                val selected = settings.redirectGuardMode == mode
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSelectRedirectMode(mode) },
+                                    label = { Text(mode.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = EmeraldSuccess.copy(alpha = 0.20f),
+                                        selectedLabelColor = EmeraldSuccess,
+                                        containerColor = ObsidianElevated,
+                                        labelColor = TextSecondary
+                                    ),
+                                    border = BorderStroke(1.dp, if (selected) EmeraldSuccess else GlassBorderTop),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        Text(
+                            text = settings.redirectGuardMode.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
                     SettingToggleRow(
                         title = "Auto Video & File Sniffer",
                         subtitle = "Capture MP4, MKV, M3U8, ZIP streams automatically",
@@ -477,6 +590,143 @@ fun BoostScreen(
                                 border = BorderStroke(1.dp, if (selected) VioletSecondary else GlassBorderTop)
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // GitHub Releases Auto-Update Checker
+        item {
+            var repoInput by remember(settings.githubRepo) { mutableStateOf(settings.githubRepo) }
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.SystemUpdateAlt,
+                            null,
+                            tint = VioletSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "GitHub Auto-Update",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "Installed version: v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = repoInput,
+                        onValueChange = { repoInput = it },
+                        label = { Text("GitHub Repository") },
+                        placeholder = { Text("owner/AeroDL") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = CyanPrimary,
+                            unfocusedBorderColor = GlassBorderTop,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("github_repo_input")
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    SettingToggleRow(
+                        title = "Auto-check on launch",
+                        subtitle = "Checks GitHub Releases for newer APK tags",
+                        checked = settings.autoCheckUpdates,
+                        onCheckedChange = { enabled ->
+                            onSaveGithubRepo(repoInput)
+                            onToggleAutoCheckUpdates(enabled)
+                        }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Button(
+                        onClick = {
+                            onSaveGithubRepo(repoInput)
+                            onCheckForUpdate(repoInput)
+                        },
+                        enabled = updateState !is UpdateCheckResult.Checking && repoInput.isNotBlank(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VioletSecondary,
+                            contentColor = TextPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("check_github_update_button")
+                    ) {
+                        Text(
+                            text = if (updateState is UpdateCheckResult.Checking) "Checking GitHub..." else "Check for Update",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+
+                    when (updateState) {
+                        is UpdateCheckResult.UpToDate -> {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Up to date (v${updateState.currentVersion})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = EmeraldSuccess
+                            )
+                        }
+                        is UpdateCheckResult.Error -> {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = updateState.message,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CoralError
+                            )
+                        }
+                        is UpdateCheckResult.UpdateAvailable -> {
+                            Spacer(Modifier.height(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(EmeraldSuccess.copy(alpha = 0.12f))
+                                    .padding(12.dp)
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "New Release: ${updateState.latestVersion}",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = EmeraldSuccess
+                                    )
+                                    if (updateState.apkSizeBytes > 0L) {
+                                        Text(
+                                            text = "${updateState.apkFileName ?: "APK"} • ${FormatUtils.formatBytes(updateState.apkSizeBytes)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    Button(
+                                        onClick = { onDownloadUpdateApk(updateState) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = CyanPrimary,
+                                            contentColor = TextOnAccent
+                                        ),
+                                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                                    ) {
+                                        Text("Download APK (${updateState.latestVersion})")
+                                    }
+                                }
+                            }
+                        }
+                        else -> Unit
                     }
                 }
             }
@@ -576,3 +826,277 @@ private fun SettingToggleRow(
         )
     }
 }
+
+@Composable
+private fun SpeedBenchmarkCard(
+    state: SpeedBenchmarkState,
+    isConnected: Boolean,
+    useParallelSockets: Boolean,
+    onStart: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val activeAccent = when (state.phase) {
+        SpeedTestPhase.UPLOAD -> VioletSecondary
+        SpeedTestPhase.COMPLETE -> EmeraldSuccess
+        SpeedTestPhase.ERROR -> CoralError
+        else -> CyanPrimary
+    }
+
+    GlassCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("speed_benchmark_card"),
+        accentBorderColor = if (state.isRunning) activeAccent else null
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Radar,
+                    contentDescription = null,
+                    tint = activeAccent,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Throughput Benchmark",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = if (useParallelSockets) {
+                            "${state.phase.label} • 4× Parallel HTTP/1.1"
+                        } else {
+                            "${state.phase.label} • HTTP/2 Multiplexed"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                }
+                if (state.protocol.isNotBlank()) {
+                    StatusPill(
+                        label = state.protocol,
+                        accentColor = EmeraldSuccess
+                    )
+                }
+            }
+
+            if (state.isRunning) {
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { state.progress.coerceIn(0f, 1f) },
+                    color = activeAccent,
+                    trackColor = ObsidianElevated,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ObsidianElevated.copy(alpha = 0.85f))
+                        .padding(12.dp)
+                ) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowDownward,
+                                contentDescription = null,
+                                tint = CyanPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("DOWNLOAD", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (state.avgDownloadMbps > 0.0) {
+                                String.format(Locale.US, "%.1f Mbps", state.avgDownloadMbps)
+                            } else "--",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = CyanPrimary
+                        )
+                        if (state.peakDownloadMbps > 0.0) {
+                            Text(
+                                text = String.format(Locale.US, "Peak %.1f Mbps", state.peakDownloadMbps),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ObsidianElevated.copy(alpha = 0.85f))
+                        .padding(12.dp)
+                ) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowUpward,
+                                contentDescription = null,
+                                tint = VioletSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("UPLOAD", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (state.avgUploadMbps > 0.0) {
+                                String.format(Locale.US, "%.1f Mbps", state.avgUploadMbps)
+                            } else "--",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = VioletSecondary
+                        )
+                        if (state.peakUploadMbps > 0.0) {
+                            Text(
+                                text = String.format(Locale.US, "Peak %.1f Mbps", state.peakUploadMbps),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.phase != SpeedTestPhase.IDLE) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DiagStatTile(
+                        label = "PING",
+                        value = state.pingMs?.let { "${it} ms" } ?: "--",
+                        accent = EmeraldSuccess,
+                        modifier = Modifier.weight(1f)
+                    )
+                    DiagStatTile(
+                        label = "JITTER",
+                        value = state.jitterMs?.let { "${it} ms" } ?: "--",
+                        accent = AmberWarning,
+                        modifier = Modifier.weight(1f)
+                    )
+                    DiagStatTile(
+                        label = "DNS",
+                        value = state.dnsMs?.let { if (it == 0L) "Cached" else "${it} ms" } ?: "--",
+                        accent = CyanPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            if (state.downloadHistoryBps.any { it > 0L } || state.uploadHistoryBps.any { it > 0L }) {
+                Spacer(Modifier.height(10.dp))
+                when {
+                    state.phase == SpeedTestPhase.UPLOAD -> {
+                        SpeedSparkline(
+                            samples = state.uploadHistoryBps,
+                            lineColor = VioletSecondary,
+                            height = 56.dp
+                        )
+                    }
+                    state.phase == SpeedTestPhase.COMPLETE && state.uploadHistoryBps.any { it > 0L } -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("DL CURVE", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                                SpeedSparkline(
+                                    samples = state.downloadHistoryBps,
+                                    lineColor = CyanPrimary,
+                                    height = 46.dp
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("UL CURVE", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                                SpeedSparkline(
+                                    samples = state.uploadHistoryBps,
+                                    lineColor = VioletSecondary,
+                                    height = 46.dp
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        SpeedSparkline(
+                            samples = state.downloadHistoryBps,
+                            lineColor = CyanPrimary,
+                            height = 56.dp
+                        )
+                    }
+                }
+            }
+
+            if (state.phase == SpeedTestPhase.ERROR && state.errorMessage.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = state.errorMessage,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CoralError
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            if (state.isRunning) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, CoralError.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("cancel_speed_test_button")
+                ) {
+                    Icon(Icons.Rounded.Close, null, tint = CoralError, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Stop Test", color = CoralError)
+                }
+            } else {
+                Button(
+                    onClick = onStart,
+                    enabled = isConnected,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CyanPrimary,
+                        contentColor = TextOnAccent
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("start_speed_test_button")
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (state.phase == SpeedTestPhase.COMPLETE) {
+                            "Re-run Speed Test"
+                        } else {
+                            "Run Download & Upload Test"
+                        },
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+        }
+    }
+}
+

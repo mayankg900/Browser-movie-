@@ -72,6 +72,8 @@ import com.example.engine.FormatUtils
 import com.example.ui.components.DownloadDetailSheet
 import com.example.ui.components.NewDownloadSheet
 import com.example.ui.components.ObsidianAuroraBackground
+import com.example.ui.components.RedirectPermissionSheet
+import com.example.ui.components.ShieldInspectorSheet
 import com.example.ui.components.SniffedMediaSheet
 import com.example.ui.screens.BoostScreen
 import com.example.ui.screens.BrowserScreen
@@ -134,6 +136,9 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val networkStatus by viewModel.networkStatus.collectAsStateWithLifecycle()
     val aggregateSpeedBps by viewModel.aggregateSpeedBps.collectAsStateWithLifecycle()
+    val peakAggregateSpeedBps by viewModel.peakAggregateSpeedBps.collectAsStateWithLifecycle()
+    val speedStabilityPercent by viewModel.speedStabilityPercent.collectAsStateWithLifecycle()
+    val autoRecoveriesCount by viewModel.autoRecoveriesCount.collectAsStateWithLifecycle()
     val speedHistory by viewModel.speedHistory.collectAsStateWithLifecycle()
     val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
     val showNewDownloadSheet by viewModel.showNewDownloadSheet.collectAsStateWithLifecycle()
@@ -143,9 +148,16 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
     val activeTabId by viewModel.activeTabId.collectAsStateWithLifecycle()
     val sniffedMediaMap by viewModel.sniffedMediaMap.collectAsStateWithLifecycle()
     val showSniffedSheet by viewModel.showSniffedSheet.collectAsStateWithLifecycle()
+    val shieldEventsMap by viewModel.shieldEventsMap.collectAsStateWithLifecycle()
+    val showShieldSheet by viewModel.showShieldSheet.collectAsStateWithLifecycle()
+    val pendingRedirectPrompt by viewModel.pendingRedirectPrompt.collectAsStateWithLifecycle()
+    val allowedOnceRedirect by viewModel.allowedOnceRedirect.collectAsStateWithLifecycle()
+    val filterStats by viewModel.filterStats.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val pendingTabNavigation by viewModel.pendingTabNavigation.collectAsStateWithLifecycle()
     val pingResults by viewModel.pingResults.collectAsStateWithLifecycle()
     val isPinging by viewModel.isPinging.collectAsStateWithLifecycle()
+    val speedBenchmark by viewModel.speedBenchmark.collectAsStateWithLifecycle()
     val engineNotice by viewModel.engineNotice.collectAsStateWithLifecycle()
     val preWarmMessage by viewModel.preWarmMessage.collectAsStateWithLifecycle()
 
@@ -244,15 +256,18 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
                         settings = settings,
                         sniffedMediaMap = sniffedMediaMap,
                         pendingNavigation = pendingTabNavigation,
+                        allowedOnceRedirect = allowedOnceRedirect,
                         onConsumePendingNavigation = viewModel::consumePendingTabNavigation,
+                        onConsumeAllowedOnceRedirect = viewModel::consumeAllowedOnceRedirect,
                         onSelectTab = viewModel::selectTab,
                         onAddTab = { viewModel.addNewTab() },
                         onCloseTab = viewModel::closeTab,
                         onOpenUrl = { url -> viewModel.openUrlInBrowser(url, inNewTab = false) },
                         onUpdateTabState = viewModel::updateTabState,
-                        onIncrementBlocked = viewModel::incrementBlockedCount,
+                        onRecordShieldEvent = viewModel::recordShieldEvent,
+                        onRequestRedirectPermission = viewModel::requestRedirectPermission,
+                        onOpenShieldSheet = { viewModel.setShowShieldSheet(true) },
                         onToggleTabDesktopMode = viewModel::toggleTabDesktopMode,
-                        onToggleAdShield = viewModel::setAdShieldEnabled,
                         onToggleBookmark = viewModel::toggleBookmark,
                         onRecordHistory = viewModel::recordHistory,
                         onSniffedMedia = viewModel::addSniffedMedia,
@@ -266,6 +281,9 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
                         downloads = downloads,
                         selectedFilter = selectedFilter,
                         aggregateSpeedBps = aggregateSpeedBps,
+                        peakSpeedBps = peakAggregateSpeedBps,
+                        stabilityPercent = speedStabilityPercent,
+                        autoRecoveriesCount = autoRecoveriesCount,
                         speedHistory = speedHistory,
                         defaultThreads = settings.defaultThreads,
                         onSelectFilter = viewModel::selectFilter,
@@ -289,19 +307,34 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
                         networkStatus = networkStatus,
                         pingResults = pingResults,
                         isPinging = isPinging,
+                        speedBenchmark = speedBenchmark,
                         historyCount = history.size,
+                        onStartSpeedTest = viewModel::startSpeedBenchmark,
+                        onCancelSpeedTest = viewModel::cancelSpeedBenchmark,
                         onRunLatencyTest = viewModel::runLatencyBenchmark,
                         onPreWarmPool = viewModel::preWarmConnections,
                         onSelectProfile = viewModel::setBoostProfile,
                         onChangeThreads = viewModel::setDefaultThreads,
                         onChangeMaxConcurrent = viewModel::setMaxConcurrent,
+                        onToggleParallelSockets = viewModel::setParallelSocketsEnabled,
+                        onToggleDynamicStealing = viewModel::setDynamicStealingEnabled,
+                        onToggleStabilityLock = viewModel::setStabilityLockEnabled,
                         onChangeSpeedLimitKb = viewModel::setSpeedLimitKbPerSec,
                         onToggleAdShield = viewModel::setAdShieldEnabled,
+                        onTogglePopupBlock = viewModel::setPopupBlockEnabled,
+                        onToggleRedirectBlock = viewModel::setRedirectBlockEnabled,
+                        onToggleAntiOverlay = viewModel::setAntiOverlayEnabled,
+                        onSelectRedirectMode = viewModel::setRedirectGuardMode,
                         onToggleAutoSniff = viewModel::setAutoSniffEnabled,
                         onToggleWifiOnly = viewModel::setWifiOnly,
                         onToggleDesktopDefault = viewModel::setDesktopModeDefault,
                         onToggleAutoExport = viewModel::setAutoExport,
                         onSelectSearchEngine = viewModel::setSearchEngine,
+                        updateState = updateState,
+                        onSaveGithubRepo = viewModel::setGithubRepo,
+                        onToggleAutoCheckUpdates = viewModel::setAutoCheckUpdates,
+                        onCheckForUpdate = { repo -> viewModel.checkForAppUpdate(repo) },
+                        onDownloadUpdateApk = { update -> viewModel.downloadUpdateApk(update) },
                         onClearCompleted = viewModel::clearCompletedDownloads,
                         onClearHistory = viewModel::clearBrowserHistory,
                         contentPadding = PaddingValues(
@@ -339,7 +372,9 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
                 viewModel.resumeDownload(selectedDownload.download.id)
             },
             onOpen = { viewModel.openDownloadedFile(selectedDownload.download) },
-            onShare = { viewModel.shareDownloadedFile(selectedDownload.download) }
+            onShare = { viewModel.shareDownloadedFile(selectedDownload.download) },
+            onRescan = { viewModel.rescanDownload(selectedDownload.download.id) },
+            onVerifyVirusTotal = { sha -> viewModel.verifyOnVirusTotal(sha) }
         )
     }
 
@@ -349,6 +384,36 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
             onDismiss = { viewModel.setShowSniffedSheet(false) },
             onSelectMedia = { media -> viewModel.startSniffedDownload(media) },
             onClearAll = { viewModel.clearSniffedMedia(activeTabId) }
+        )
+    }
+
+    if (showShieldSheet) {
+        val activeTabBlocked = tabs.firstOrNull { it.id == activeTabId }?.blockedCount ?: 0
+        ShieldInspectorSheet(
+            settings = settings,
+            filterStats = filterStats,
+            totalBlockedCount = activeTabBlocked,
+            events = shieldEventsMap[activeTabId].orEmpty(),
+            onDismiss = { viewModel.setShowShieldSheet(false) },
+            onToggleAdShield = viewModel::setAdShieldEnabled,
+            onTogglePopupBlock = viewModel::setPopupBlockEnabled,
+            onToggleRedirectBlock = viewModel::setRedirectBlockEnabled,
+            onToggleAntiOverlay = viewModel::setAntiOverlayEnabled,
+            onSelectRedirectMode = viewModel::setRedirectGuardMode,
+            onUpdateFilters = viewModel::updateFilterLists,
+            onRemoveTrustedHost = viewModel::removeTrustedHost,
+            onAllowBlockedUrl = { url -> viewModel.allowBlockedUrlFromLog(activeTabId, url) },
+            onClearEvents = { viewModel.clearShieldEvents(activeTabId) }
+        )
+    }
+
+    val redirectPrompt = pendingRedirectPrompt
+    if (redirectPrompt != null) {
+        RedirectPermissionSheet(
+            prompt = redirectPrompt,
+            onKeepBlocked = viewModel::dismissRedirectPrompt,
+            onAllowOnce = { viewModel.allowRedirectOnce(redirectPrompt) },
+            onAlwaysAllowHost = { viewModel.trustHostAndAllow(redirectPrompt) }
         )
     }
 }

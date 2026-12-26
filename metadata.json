@@ -1,0 +1,6 @@
+{
+  "name": "AeroDL",
+  "description": "High-speed multi-threaded movie download manager and smart inbuilt browser with dark glassmorphism UI, media sniffer, and speed boost diagnostics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

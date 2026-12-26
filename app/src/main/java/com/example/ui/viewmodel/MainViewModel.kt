@@ -1,0 +1,415 @@
+package com.example.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.AeroApplication
+import com.example.data.local.BookmarkEntity
+import com.example.data.local.DownloadEntity
+import com.example.data.local.DownloadWithSegments
+import com.example.data.local.HistoryEntity
+import com.example.data.model.AppSettings
+import com.example.data.model.BoostProfile
+import com.example.data.model.BrowserTab
+import com.example.data.model.DownloadFilter
+import com.example.data.model.NetworkStatus
+import com.example.data.model.PendingDownloadRequest
+import com.example.data.model.PingResult
+import com.example.data.model.PresetSites
+import com.example.data.model.SearchEngine
+import com.example.data.model.SniffedMedia
+import com.example.data.repository.AeroRepository
+import com.example.engine.FormatUtils
+import com.example.engine.MultiThreadDownloadEngine
+import com.example.engine.NetworkClientProvider
+import com.example.engine.NetworkDiagnostics
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+enum class AppDestination(val label: String) {
+    HOME("Home"),
+    BROWSER("Browser"),
+    DOWNLOADS("Downloads"),
+    BOOST("Boost")
+}
+
+class MainViewModel(
+    private val repository: AeroRepository,
+    private val downloadEngine: MultiThreadDownloadEngine,
+    private val networkDiagnostics: NetworkDiagnostics
+) : ViewModel() {
+
+    val downloads: StateFlow<List<DownloadWithSegments>> = repository.downloads
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val bookmarks: StateFlow<List<BookmarkEntity>> = repository.bookmarks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val history: StateFlow<List<HistoryEntity>> = repository.history
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val settings: StateFlow<AppSettings> = repository.settings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
+
+    val networkStatus: StateFlow<NetworkStatus> = networkDiagnostics.networkStatus
+    val aggregateSpeedBps: StateFlow<Long> = downloadEngine.aggregateSpeedBps
+    val speedHistory: StateFlow<List<Long>> = downloadEngine.speedHistory
+    val engineNotice: StateFlow<String?> = downloadEngine.lastNotice
+
+    private val _currentDestination = MutableStateFlow(AppDestination.HOME)
+    val currentDestination: StateFlow<AppDestination> = _currentDestination.asStateFlow()
+
+    private val _selectedFilter = MutableStateFlow(DownloadFilter.ALL)
+    val selectedFilter: StateFlow<DownloadFilter> = _selectedFilter.asStateFlow()
+
+    private val _pendingDownloadRequest = MutableStateFlow<PendingDownloadRequest?>(null)
+    val pendingDownloadRequest: StateFlow<PendingDownloadRequest?> = _pendingDownloadRequest.asStateFlow()
+
+    private val _showNewDownloadSheet = MutableStateFlow(false)
+    val showNewDownloadSheet: StateFlow<Boolean> = _showNewDownloadSheet.asStateFlow()
+
+    private val _selectedDownloadId = MutableStateFlow<Long?>(null)
+    val selectedDownloadId: StateFlow<Long?> = _selectedDownloadId.asStateFlow()
+
+    // Multi-tab browser state
+    private val initialTabId = UUID.randomUUID().toString()
+    private val _tabs = MutableStateFlow(
+        listOf(
+            BrowserTab(
+                id = initialTabId,
+                title = "HDHub4u",
+                url = PresetSites.HDHUB4U_PRIMARY_URL
+            )
+        )
+    )
+    val tabs: StateFlow<List<BrowserTab>> = _tabs.asStateFlow()
+
+    private val _activeTabId = MutableStateFlow(initialTabId)
+    val activeTabId: StateFlow<String> = _activeTabId.asStateFlow()
+
+    // Sniffed media per tab (keyed by tabId)
+    private val _sniffedMediaMap = MutableStateFlow<Map<String, List<SniffedMedia>>>(emptyMap())
+    val sniffedMediaMap: StateFlow<Map<String, List<SniffedMedia>>> = _sniffedMediaMap.asStateFlow()
+
+    private val _showSniffedSheet = MutableStateFlow(false)
+    val showSniffedSheet: StateFlow<Boolean> = _showSniffedSheet.asStateFlow()
+
+    // Pending URL load trigger for WebView (tabId to url)
+    private val _pendingTabNavigation = MutableStateFlow<Pair<String, String>?>(null)
+    val pendingTabNavigation: StateFlow<Pair<String, String>?> = _pendingTabNavigation.asStateFlow()
+
+    // Ping benchmark state
+    private val _pingResults = MutableStateFlow<List<PingResult>>(emptyList())
+    val pingResults: StateFlow<List<PingResult>> = _pingResults.asStateFlow()
+
+    private val _isPinging = MutableStateFlow(false)
+    val isPinging: StateFlow<Boolean> = _isPinging.asStateFlow()
+
+    private val _preWarmMessage = MutableStateFlow<String?>(null)
+    val preWarmMessage: StateFlow<String?> = _preWarmMessage.asStateFlow()
+
+    fun navigateTo(destination: AppDestination) {
+        _currentDestination.value = destination
+    }
+
+    fun openUrlInBrowser(url: String, inNewTab: Boolean = false) {
+        val normalized = FormatUtils.normalizeInputToUrl(url, settings.value.searchEngine.queryUrlPrefix)
+        if (!FormatUtils.isSafeHttpUrl(normalized)) return
+
+        if (inNewTab || _tabs.value.isEmpty()) {
+            val newTab = BrowserTab(
+                id = UUID.randomUUID().toString(),
+                title = FormatUtils.formatHost(normalized),
+                url = normalized,
+                desktopMode = settings.value.desktopModeDefault
+            )
+            _tabs.update { it + newTab }
+            _activeTabId.value = newTab.id
+            _pendingTabNavigation.value = newTab.id to normalized
+        } else {
+            val targetId = _activeTabId.value
+            _tabs.update { list ->
+                list.map { if (it.id == targetId) it.copy(url = normalized, title = FormatUtils.formatHost(normalized)) else it }
+            }
+            _pendingTabNavigation.value = targetId to normalized
+        }
+        _currentDestination.value = AppDestination.BROWSER
+    }
+
+    fun consumePendingTabNavigation() {
+        _pendingTabNavigation.value = null
+    }
+
+    fun addNewTab(url: String = PresetSites.HDHUB4U_PRIMARY_URL) {
+        val newTab = BrowserTab(
+            id = UUID.randomUUID().toString(),
+            title = FormatUtils.formatHost(url),
+            url = url,
+            desktopMode = settings.value.desktopModeDefault
+        )
+        _tabs.update { it + newTab }
+        _activeTabId.value = newTab.id
+    }
+
+    fun selectTab(tabId: String) {
+        if (_tabs.value.any { it.id == tabId }) {
+            _activeTabId.value = tabId
+        }
+    }
+
+    fun closeTab(tabId: String) {
+        val current = _tabs.value
+        if (current.size <= 1) {
+            openUrlInBrowser(PresetSites.HDHUB4U_PRIMARY_URL, inNewTab = false)
+            return
+        }
+        val remaining = current.filterNot { it.id == tabId }
+        _tabs.value = remaining
+        _sniffedMediaMap.update { it - tabId }
+        if (_activeTabId.value == tabId) {
+            _activeTabId.value = remaining.last().id
+        }
+    }
+
+    fun updateTabState(
+        tabId: String,
+        url: String? = null,
+        title: String? = null,
+        isLoading: Boolean? = null,
+        progress: Int? = null,
+        canGoBack: Boolean? = null,
+        canGoForward: Boolean? = null
+    ) {
+        _tabs.update { list ->
+            list.map { tab ->
+                if (tab.id != tabId) tab
+                else tab.copy(
+                    url = url ?: tab.url,
+                    title = title?.takeIf { it.isNotBlank() } ?: tab.title,
+                    isLoading = isLoading ?: tab.isLoading,
+                    progress = progress ?: tab.progress,
+                    canGoBack = canGoBack ?: tab.canGoBack,
+                    canGoForward = canGoForward ?: tab.canGoForward,
+                    isSecure = (url ?: tab.url).startsWith("https://", ignoreCase = true)
+                )
+            }
+        }
+    }
+
+    fun incrementBlockedCount(tabId: String) {
+        _tabs.update { list ->
+            list.map { if (it.id == tabId) it.copy(blockedCount = it.blockedCount + 1) else it }
+        }
+    }
+
+    fun toggleTabDesktopMode(tabId: String) {
+        _tabs.update { list ->
+            list.map { if (it.id == tabId) it.copy(desktopMode = !it.desktopMode) else it }
+        }
+    }
+
+    fun addSniffedMedia(tabId: String, media: SniffedMedia) {
+        if (!settings.value.autoSniffEnabled) return
+        _sniffedMediaMap.update { map ->
+            val current = map[tabId].orEmpty()
+            if (current.any { it.url == media.url }) map
+            else map + (tabId to (listOf(media) + current).take(30))
+        }
+    }
+
+    fun clearSniffedMedia(tabId: String) {
+        _sniffedMediaMap.update { it + (tabId to emptyList()) }
+    }
+
+    fun setShowSniffedSheet(show: Boolean) {
+        _showSniffedSheet.value = show
+    }
+
+    fun recordHistory(title: String, url: String) {
+        viewModelScope.launch {
+            repository.recordHistory(title, url)
+        }
+    }
+
+    fun toggleBookmark(title: String, url: String) {
+        viewModelScope.launch {
+            val existing = bookmarks.value.firstOrNull { it.url == url }
+            if (existing != null && !existing.isPinned) {
+                repository.removeBookmark(existing.id)
+            } else if (existing == null) {
+                repository.addBookmark(title, url)
+            }
+        }
+    }
+
+    fun addCustomBookmark(title: String, rawUrl: String) {
+        val url = FormatUtils.normalizeInputToUrl(rawUrl, settings.value.searchEngine.queryUrlPrefix)
+        if (!FormatUtils.isSafeHttpUrl(url)) return
+        viewModelScope.launch {
+            repository.addBookmark(title.trim(), url, subtitle = FormatUtils.formatHost(url))
+        }
+    }
+
+    fun deleteBookmark(id: Long) {
+        viewModelScope.launch {
+            repository.removeBookmark(id)
+        }
+    }
+
+    fun openNewDownloadDialog(request: PendingDownloadRequest? = null) {
+        _pendingDownloadRequest.value = request
+        _showNewDownloadSheet.value = true
+    }
+
+    fun dismissNewDownloadDialog() {
+        _showNewDownloadSheet.value = false
+        _pendingDownloadRequest.value = null
+    }
+
+    fun startDownload(request: PendingDownloadRequest, threads: Int) {
+        _showNewDownloadSheet.value = false
+        _pendingDownloadRequest.value = null
+        viewModelScope.launch {
+            val id = downloadEngine.enqueue(request, threads)
+            if (id > 0L) {
+                _currentDestination.value = AppDestination.DOWNLOADS
+            }
+        }
+    }
+
+    fun startSniffedDownload(media: SniffedMedia) {
+        _showSniffedSheet.value = false
+        openNewDownloadDialog(
+            PendingDownloadRequest(
+                url = media.url,
+                suggestedFileName = media.fileName,
+                mimeType = media.mimeType,
+                contentLength = media.contentLength,
+                referer = media.referer,
+                cookies = media.cookies,
+                userAgent = media.userAgent
+            )
+        )
+    }
+
+    fun selectFilter(filter: DownloadFilter) {
+        _selectedFilter.value = filter
+    }
+
+    fun selectDownloadForDetail(id: Long?) {
+        _selectedDownloadId.value = id
+    }
+
+    fun pauseDownload(id: Long) = downloadEngine.pause(id)
+    fun resumeDownload(id: Long) = downloadEngine.resume(id)
+    fun pauseAllDownloads() = downloadEngine.pauseAll()
+    fun deleteDownload(id: Long) = downloadEngine.delete(id, deleteLocalFile = true)
+    fun openDownloadedFile(entity: DownloadEntity) = downloadEngine.openFile(entity)
+    fun shareDownloadedFile(entity: DownloadEntity) = downloadEngine.shareFile(entity)
+    fun clearNotice() = downloadEngine.clearNotice()
+
+    fun clearCompletedDownloads() {
+        viewModelScope.launch { repository.clearCompletedDownloads() }
+    }
+
+    fun clearBrowserHistory() {
+        viewModelScope.launch { repository.clearHistory() }
+    }
+
+    fun runLatencyBenchmark() {
+        if (_isPinging.value) return
+        _isPinging.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                networkDiagnostics.refresh()
+                val targets = listOf(
+                    "HDHub4u" to PresetSites.HDHUB4U_PRIMARY_URL,
+                    "HDHub4u CL" to PresetSites.HDHUB4U_MIRROR_URL,
+                    "Cloudflare Edge" to "https://1.1.1.1/cdn-cgi/trace"
+                )
+                val results = targets.map { (label, url) ->
+                    async { networkDiagnostics.pingUrl(label, url) }
+                }.awaitAll()
+                _pingResults.value = results
+            } finally {
+                _isPinging.value = false
+            }
+        }
+    }
+
+    fun preWarmConnections() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _preWarmMessage.value = "Pre-warming HTTP/2 connection pool..."
+            listOf(
+                PresetSites.HDHUB4U_PRIMARY_URL,
+                PresetSites.HDHUB4U_MIRROR_URL
+            ).forEach { NetworkClientProvider.preWarmHost(it) }
+            val pooled = NetworkClientProvider.totalConnections()
+            _preWarmMessage.value = "Connection pool warmed ($pooled active sockets ready)"
+        }
+    }
+
+    fun clearPreWarmMessage() {
+        _preWarmMessage.value = null
+    }
+
+    fun setBoostProfile(profile: BoostProfile) {
+        viewModelScope.launch { repository.setBoostProfile(profile) }
+    }
+
+    fun setDefaultThreads(threads: Int) {
+        viewModelScope.launch { repository.setDefaultThreads(threads) }
+    }
+
+    fun setMaxConcurrent(maxConcurrent: Int) {
+        viewModelScope.launch { repository.setMaxConcurrent(maxConcurrent) }
+    }
+
+    fun setAdShieldEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.setAdShieldEnabled(enabled) }
+    }
+
+    fun setAutoSniffEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.setAutoSniffEnabled(enabled) }
+    }
+
+    fun setWifiOnly(enabled: Boolean) {
+        viewModelScope.launch { repository.setWifiOnly(enabled) }
+    }
+
+    fun setDesktopModeDefault(enabled: Boolean) {
+        viewModelScope.launch { repository.setDesktopModeDefault(enabled) }
+    }
+
+    fun setSpeedLimitKbPerSec(limitKb: Int) {
+        viewModelScope.launch { repository.setSpeedLimitKbPerSec(limitKb) }
+    }
+
+    fun setSearchEngine(engine: SearchEngine) {
+        viewModelScope.launch { repository.setSearchEngine(engine) }
+    }
+
+    fun setAutoExport(enabled: Boolean) {
+        viewModelScope.launch { repository.setAutoExport(enabled) }
+    }
+
+    class Factory(private val app: AeroApplication) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return MainViewModel(
+                repository = app.repository,
+                downloadEngine = app.downloadEngine,
+                networkDiagnostics = app.networkDiagnostics
+            ) as T
+        }
+    }
+}

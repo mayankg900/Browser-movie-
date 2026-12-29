@@ -148,6 +148,7 @@ class AeroRepository(
 
     suspend fun clearHistory() = historyDao.clearAll()
 
+    suspend fun setAppTheme(themeId: com.example.ui.theme.AeroThemeId) = settingsStore.setAppTheme(themeId)
     suspend fun setBoostProfile(profile: BoostProfile) = settingsStore.setBoostProfile(profile)
     suspend fun setDefaultThreads(threads: Int) = settingsStore.setDefaultThreads(threads)
     suspend fun setMaxConcurrent(maxConcurrent: Int) = settingsStore.setMaxConcurrent(maxConcurrent)

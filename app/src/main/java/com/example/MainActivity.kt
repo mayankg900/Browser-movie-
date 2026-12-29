@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -55,7 +56,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +70,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.cinema.CinemaPlayerActivity
+import com.example.data.local.DownloadWithSegments
 import com.example.data.model.DownloadStatus
 import com.example.engine.FormatUtils
 import com.example.ui.components.DownloadDetailSheet
@@ -79,16 +84,11 @@ import com.example.ui.screens.BoostScreen
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HomeScreen
-import com.example.ui.theme.CyanPrimary
-import com.example.ui.theme.GlassBorderBottom
-import com.example.ui.theme.GlassBorderTop
-import com.example.ui.theme.GlassFillStrong
+import com.example.ui.theme.AeroTheme
 import com.example.ui.theme.MyApplicationTheme
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextOnAccent
-import com.example.ui.theme.TextPrimary
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.MainViewModel
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels {
@@ -104,7 +104,8 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            MyApplicationTheme {
+            val settings by viewModel.settings.collectAsStateWithLifecycle()
+            MyApplicationTheme(themeId = settings.appTheme) {
                 AeroAppRoot(viewModel = viewModel)
             }
         }
@@ -162,6 +163,7 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
     val preWarmMessage by viewModel.preWarmMessage.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var isBrowserFullscreen by remember { mutableStateOf(false) }
 
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -177,6 +179,26 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
                 notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+    }
+
+    fun playDownloadInCinema(item: DownloadWithSegments) {
+        val entity = item.download
+        val targetUri = when {
+            entity.mediaStoreUri.isNotBlank() -> entity.mediaStoreUri
+            entity.savePath.isNotBlank() -> Uri.fromFile(File(entity.savePath)).toString()
+            else -> entity.url
+        }
+        viewModel.selectDownloadForDetail(null)
+        CinemaPlayerActivity.launch(
+            context = context,
+            videoUri = targetUri,
+            title = entity.fileName.substringBeforeLast('.'),
+            sourceTag = "AeroDL",
+            referer = entity.referer,
+            cookies = entity.cookies,
+            userAgent = entity.userAgent,
+            resumeFromSaved = true
+        )
     }
 
     LaunchedEffect(engineNotice) {
@@ -201,6 +223,8 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
         }
     }
 
+    val palette = AeroTheme.palette
+
     ObsidianAuroraBackground {
         Scaffold(
             containerColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -209,18 +233,20 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
                 SnackbarHost(hostState = snackbarHostState) { data ->
                     Snackbar(
                         snackbarData = data,
-                        containerColor = GlassFillStrong,
-                        contentColor = TextPrimary,
+                        containerColor = palette.glassFillStrong,
+                        contentColor = palette.textPrimary,
                         shape = RoundedCornerShape(16.dp)
                     )
                 }
             },
             bottomBar = {
-                GlassBottomNavBar(
-                    current = currentDestination,
-                    activeDownloadCount = activeDownloadCount,
-                    onSelect = { viewModel.navigateTo(it) }
-                )
+                if (!(currentDestination == AppDestination.BROWSER && isBrowserFullscreen)) {
+                    GlassBottomNavBar(
+                        current = currentDestination,
+                        activeDownloadCount = activeDownloadCount,
+                        onSelect = { viewModel.navigateTo(it) }
+                    )
+                }
             }
         ) { innerPadding ->
             Box(modifier = Modifier.fillMaxSize()) {
@@ -244,8 +270,22 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
                             viewModel.resumeDownload(it)
                         },
                         onOpenFile = { viewModel.openDownloadedFile(it.download) },
+                        onPlayInCinema = { playDownloadInCinema(it) },
                         onShareFile = { viewModel.shareDownloadedFile(it.download) },
                         onDeleteDownload = viewModel::deleteDownload,
+                        onOpenCinemaHub = { CinemaPlayerActivity.launch(context = context) },
+                        onResumeCinemaItem = { video ->
+                            CinemaPlayerActivity.launch(
+                                context = context,
+                                videoUri = video.uri,
+                                title = video.title,
+                                sourceTag = video.sourceTag,
+                                referer = video.refererUrl,
+                                origin = video.originUrl,
+                                userAgent = video.userAgent,
+                                resumeFromSaved = true
+                            )
+                        },
                         contentPadding = innerPadding
                     )
 
@@ -274,6 +314,7 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
                         onOpenSniffedSheet = { viewModel.setShowSniffedSheet(true) },
                         onInterceptDownload = { req -> viewModel.openNewDownloadDialog(req) },
                         onNavigateHome = { viewModel.navigateTo(AppDestination.HOME) },
+                        onFullscreenChanged = { isBrowserFullscreen = it },
                         contentPadding = innerPadding
                     )
 
@@ -297,6 +338,7 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
                             viewModel.resumeDownload(it)
                         },
                         onOpenFile = { viewModel.openDownloadedFile(it.download) },
+                        onPlayInCinema = { playDownloadInCinema(it) },
                         onShareFile = { viewModel.shareDownloadedFile(it.download) },
                         onDeleteDownload = viewModel::deleteDownload,
                         contentPadding = innerPadding
@@ -313,6 +355,7 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
                         onCancelSpeedTest = viewModel::cancelSpeedBenchmark,
                         onRunLatencyTest = viewModel::runLatencyBenchmark,
                         onPreWarmPool = viewModel::preWarmConnections,
+                        onSelectTheme = viewModel::setAppTheme,
                         onSelectProfile = viewModel::setBoostProfile,
                         onChangeThreads = viewModel::setDefaultThreads,
                         onChangeMaxConcurrent = viewModel::setMaxConcurrent,
@@ -374,7 +417,8 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
             onOpen = { viewModel.openDownloadedFile(selectedDownload.download) },
             onShare = { viewModel.shareDownloadedFile(selectedDownload.download) },
             onRescan = { viewModel.rescanDownload(selectedDownload.download.id) },
-            onVerifyVirusTotal = { sha -> viewModel.verifyOnVirusTotal(sha) }
+            onVerifyVirusTotal = { sha -> viewModel.verifyOnVirusTotal(sha) },
+            onPlayInCinema = { playDownloadInCinema(selectedDownload) }
         )
     }
 
@@ -383,6 +427,20 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
             items = sniffedMediaMap[activeTabId].orEmpty(),
             onDismiss = { viewModel.setShowSniffedSheet(false) },
             onSelectMedia = { media -> viewModel.startSniffedDownload(media) },
+            onStreamInCinema = { media ->
+                viewModel.setShowSniffedSheet(false)
+                CinemaPlayerActivity.launch(
+                    context = context,
+                    videoUri = media.url,
+                    title = media.fileName.substringBeforeLast('.'),
+                    sourceTag = media.extension.ifBlank { "Stream" },
+                    referer = media.referer,
+                    origin = media.origin,
+                    cookies = media.cookies,
+                    userAgent = media.userAgent,
+                    resumeFromSaved = false
+                )
+            },
             onClearAll = { viewModel.clearSniffedMedia(activeTabId) }
         )
     }
@@ -424,6 +482,7 @@ private fun GlassBottomNavBar(
     activeDownloadCount: Int,
     onSelect: (AppDestination) -> Unit
 ) {
+    val palette = AeroTheme.palette
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -436,10 +495,10 @@ private fun GlassBottomNavBar(
                 .fillMaxWidth()
                 .widthIn(max = 520.dp),
             shape = RoundedCornerShape(26.dp),
-            color = GlassFillStrong,
+            color = palette.glassFillStrong,
             border = BorderStroke(
                 1.dp,
-                Brush.verticalGradient(listOf(GlassBorderTop, GlassBorderBottom))
+                Brush.verticalGradient(listOf(palette.glassBorderTop, palette.glassBorderBottom))
             ),
             shadowElevation = 16.dp
         ) {
@@ -506,11 +565,12 @@ private fun NavItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val palette = AeroTheme.palette
     Column(
         modifier = modifier
             .height(52.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(if (selected) CyanPrimary.copy(alpha = 0.16f) else androidx.compose.ui.graphics.Color.Transparent)
+            .background(if (selected) palette.primary.copy(alpha = 0.16f) else androidx.compose.ui.graphics.Color.Transparent)
             .clickable(onClick = onClick)
             .testTag(tag),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -520,8 +580,8 @@ private fun NavItem(
             badge = {
                 if (badgeCount > 0) {
                     Badge(
-                        containerColor = CyanPrimary,
-                        contentColor = TextOnAccent,
+                        containerColor = palette.primary,
+                        contentColor = palette.onAccent,
                         modifier = Modifier.clip(CircleShape)
                     ) {
                         Text(
@@ -535,7 +595,7 @@ private fun NavItem(
             Icon(
                 imageVector = if (selected) selectedIcon else unselectedIcon,
                 contentDescription = label,
-                tint = if (selected) CyanPrimary else TextMuted,
+                tint = if (selected) palette.primary else palette.textMuted,
                 modifier = Modifier.size(22.dp)
             )
         }
@@ -545,7 +605,7 @@ private fun NavItem(
             style = MaterialTheme.typography.labelSmall.copy(
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
             ),
-            color = if (selected) CyanPrimary else TextMuted,
+            color = if (selected) palette.primary else palette.textMuted,
             maxLines = 1
         )
     }

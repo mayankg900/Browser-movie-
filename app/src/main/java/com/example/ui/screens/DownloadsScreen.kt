@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,8 +25,6 @@ import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.cinema.CinemaLibraryStore
 import com.example.data.local.DownloadWithSegments
 import com.example.data.model.DownloadFilter
 import com.example.data.model.DownloadStatus
@@ -52,14 +53,7 @@ import com.example.ui.components.DownloadCard
 import com.example.ui.components.GlassCard
 import com.example.ui.components.SpeedSparkline
 import com.example.ui.components.StatusPill
-import com.example.ui.theme.AmberWarning
-import com.example.ui.theme.CyanPrimary
-import com.example.ui.theme.GlassBorderTop
-import com.example.ui.theme.ObsidianElevated
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextOnAccent
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.AeroTheme
 
 @Composable
 fun DownloadsScreen(
@@ -79,10 +73,12 @@ fun DownloadsScreen(
     onPauseDownload: (Long) -> Unit,
     onResumeDownload: (Long) -> Unit,
     onOpenFile: (DownloadWithSegments) -> Unit,
+    onPlayInCinema: (DownloadWithSegments) -> Unit,
     onShareFile: (DownloadWithSegments) -> Unit,
     onDeleteDownload: (Long) -> Unit,
     contentPadding: PaddingValues
 ) {
+    val palette = AeroTheme.palette
     val activeCount = remember(downloads) {
         downloads.count {
             it.download.downloadStatus == DownloadStatus.DOWNLOADING ||
@@ -100,9 +96,8 @@ fun DownloadsScreen(
                     it.download.downloadStatus == DownloadStatus.PROBING ||
                     it.download.downloadStatus == DownloadStatus.QUEUED
             }
-            DownloadFilter.PAUSED -> downloads.filter {
-                it.download.downloadStatus == DownloadStatus.PAUSED ||
-                    it.download.downloadStatus == DownloadStatus.FAILED
+            DownloadFilter.VIDEOS -> downloads.filter {
+                CinemaLibraryStore.isPlayableVideoFileName(it.download.fileName, it.download.mimeType)
             }
             DownloadFilter.COMPLETED -> downloads.filter {
                 it.download.downloadStatus == DownloadStatus.COMPLETED
@@ -126,7 +121,6 @@ fun DownloadsScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -136,12 +130,12 @@ fun DownloadsScreen(
                     Text(
                         text = "Downloads",
                         style = MaterialTheme.typography.headlineMedium,
-                        color = TextPrimary
+                        color = palette.textPrimary
                     )
                     Text(
                         text = "${downloads.size} total • $activeCount running",
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
+                        color = palette.textSecondary
                     )
                 }
                 if (activeCount > 0) {
@@ -149,11 +143,7 @@ fun DownloadsScreen(
                         onClick = onPauseAll,
                         modifier = Modifier.testTag("pause_all_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.PauseCircle,
-                            contentDescription = "Pause all",
-                            tint = AmberWarning
-                        )
+                        Icon(Icons.Outlined.PauseCircle, contentDescription = "Pause all", tint = palette.warning)
                     }
                 }
                 if (completedCount > 0) {
@@ -161,31 +151,23 @@ fun DownloadsScreen(
                         onClick = onClearCompleted,
                         modifier = Modifier.testTag("clear_completed_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteSweep,
-                            contentDescription = "Clear completed",
-                            tint = TextSecondary
-                        )
+                        Icon(Icons.Outlined.DeleteSweep, contentDescription = "Clear completed", tint = palette.textSecondary)
                     }
                 }
                 IconButton(
                     onClick = onOpenNewDownload,
                     modifier = Modifier.testTag("downloads_add_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = "New download",
-                        tint = CyanPrimary
-                    )
+                    Icon(Icons.Outlined.Add, contentDescription = "New download", tint = palette.primary)
                 }
             }
         }
 
-        // Real-Time Throughput Sparkline Card
+        // Throughput Sparkline Card
         item {
             GlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                accentBorderColor = if (activeCount > 0) CyanPrimary else null
+                accentBorderColor = if (activeCount > 0) palette.primary else null
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
@@ -196,7 +178,7 @@ fun DownloadsScreen(
                             Text(
                                 text = "LIVE THROUGHPUT",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = TextMuted
+                                color = palette.textMuted
                             )
                             Spacer(Modifier.height(2.dp))
                             val (num, unit) = FormatUtils.formatSpeedNumber(aggregateSpeedBps)
@@ -204,13 +186,13 @@ fun DownloadsScreen(
                                 Text(
                                     text = num,
                                     style = MaterialTheme.typography.headlineMedium,
-                                    color = TextPrimary
+                                    color = palette.textPrimary
                                 )
                                 Spacer(Modifier.width(5.dp))
                                 Text(
                                     text = unit,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = CyanPrimary,
+                                    color = palette.primary,
                                     modifier = Modifier.padding(bottom = 4.dp)
                                 )
                                 if (peakSpeedBps > 0L) {
@@ -218,7 +200,7 @@ fun DownloadsScreen(
                                     Text(
                                         text = "Peak ${FormatUtils.formatSpeed(peakSpeedBps)}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = TextMuted,
+                                        color = palette.textMuted,
                                         modifier = Modifier.padding(bottom = 5.dp)
                                     )
                                 }
@@ -226,15 +208,12 @@ fun DownloadsScreen(
                         }
                         StatusPill(
                             label = "${defaultThreads}T BOOST",
-                            accentColor = CyanPrimary,
+                            accentColor = palette.primary,
                             icon = Icons.Rounded.Bolt
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    SpeedSparkline(
-                        samples = speedHistory,
-                        height = 68.dp
-                    )
+                    SpeedSparkline(samples = speedHistory, height = 68.dp)
                     if (stabilityPercent >= 0 || autoRecoveriesCount > 0) {
                         Spacer(Modifier.height(8.dp))
                         Row(
@@ -244,9 +223,9 @@ fun DownloadsScreen(
                         ) {
                             if (stabilityPercent >= 0) {
                                 val stabColor = when {
-                                    stabilityPercent >= 75 -> com.example.ui.theme.EmeraldSuccess
-                                    stabilityPercent >= 45 -> AmberWarning
-                                    else -> com.example.ui.theme.CoralError
+                                    stabilityPercent >= 75 -> palette.success
+                                    stabilityPercent >= 45 -> palette.warning
+                                    else -> palette.error
                                 }
                                 Text(
                                     text = "$stabilityPercent% STABLE",
@@ -258,7 +237,7 @@ fun DownloadsScreen(
                                 Text(
                                     text = "$autoRecoveriesCount stall socket(s) recovered",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = TextSecondary
+                                    color = palette.textSecondary
                                 )
                             }
                         }
@@ -267,35 +246,43 @@ fun DownloadsScreen(
             }
         }
 
-        // Filter Chips
+        // Segmented Glass Filter Chips (All, Active, Videos, Completed)
         item {
-            Row(
+            GlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                shape = RoundedCornerShape(18.dp),
+                containerColor = palette.glassFillStrong
             ) {
-                DownloadFilter.entries.forEach { filter ->
-                    val selected = filter == selectedFilter
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectFilter(filter) },
-                        label = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    DownloadFilter.entries.forEach { filter ->
+                        val selected = filter == selectedFilter
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (selected) palette.primary else Color.Transparent
+                                )
+                                .clickable { onSelectFilter(filter) }
+                                .testTag("filter_chip_${filter.name.lowercase()}"),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Text(
                                 text = filter.label,
-                                style = MaterialTheme.typography.labelLarge
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (selected) palette.onAccent else palette.textSecondary,
+                                maxLines = 1
                             )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = CyanPrimary.copy(alpha = 0.20f),
-                            selectedLabelColor = CyanPrimary,
-                            containerColor = ObsidianElevated.copy(alpha = 0.8f),
-                            labelColor = TextSecondary
-                        ),
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) CyanPrimary else GlassBorderTop
-                        ),
-                        modifier = Modifier.testTag("filter_chip_${filter.name.lowercase()}")
-                    )
+                        }
+                    }
                 }
             }
         }
@@ -328,13 +315,13 @@ fun DownloadsScreen(
                                 "No ${selectedFilter.label.lowercase()} downloads"
                             },
                             style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary
+                            color = palette.textPrimary
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Paste a direct URL or grab videos straight from the inbuilt browser with up to 16 parallel threads.",
+                            text = "Paste a direct URL, .m3u8 HLS playlist, or grab videos from the browser with up to 16 parallel threads.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
+                            color = palette.textSecondary,
                             textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(16.dp))
@@ -342,8 +329,8 @@ fun DownloadsScreen(
                             onClick = onOpenNewDownload,
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = CyanPrimary,
-                                contentColor = TextOnAccent
+                                containerColor = palette.primary,
+                                contentColor = palette.onAccent
                             ),
                             modifier = Modifier
                                 .height(48.dp)
@@ -367,6 +354,7 @@ fun DownloadsScreen(
                     onPause = { onPauseDownload(item.download.id) },
                     onResume = { onResumeDownload(item.download.id) },
                     onOpen = { onOpenFile(item) },
+                    onPlayInCinema = { onPlayInCinema(item) },
                     onShare = { onShareFile(item) },
                     onDelete = { onDeleteDownload(item.download.id) }
                 )

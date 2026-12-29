@@ -407,6 +407,7 @@ class MainViewModel(
                 mimeType = media.mimeType,
                 contentLength = media.contentLength,
                 referer = media.referer,
+                origin = media.origin,
                 cookies = media.cookies,
                 userAgent = media.userAgent
             )
@@ -513,6 +514,10 @@ class MainViewModel(
                 stats.lastError.ifBlank { "Filter update failed" }
             }
         }
+    }
+
+    fun setAppTheme(themeId: com.example.ui.theme.AeroThemeId) {
+        viewModelScope.launch { repository.setAppTheme(themeId) }
     }
 
     fun setBoostProfile(profile: BoostProfile) {

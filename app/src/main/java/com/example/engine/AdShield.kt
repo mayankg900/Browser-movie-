@@ -475,12 +475,22 @@ object AdShield {
           if (window.__aeroShieldInstalled) return;
           window.__aeroShieldInstalled = true;
 
+          function debugLog(ctx, e) {
+            try {
+              if (window.console && typeof console.debug === 'function') {
+                console.debug('[AeroShield:' + ctx + ']', e);
+              }
+            } catch (_ignored) {
+              // console unavailable in restricted frames
+            }
+          }
+
           function report(type, detail) {
             try {
               if (window.AeroShieldBridge && window.AeroShieldBridge.onShieldEvent) {
                 window.AeroShieldBridge.onShieldEvent(type, String(detail || ''));
               }
-            } catch (e) {}
+            } catch (e) { debugLog('report', e); }
           }
 
           // 1. Precision cosmetic ad hiding stylesheet (avoids broad selectors that break normal UI)
@@ -500,7 +510,7 @@ object AdShield {
             ].join(' ');
             style.disabled = !window.__aeroAdBlock;
             (document.head || document.documentElement).appendChild(style);
-          } catch (e) {}
+          } catch (e) { debugLog('cosmetic-css', e); }
 
           // 2. Popup blocker (respects live __aeroPopupBlock flag)
           try {
@@ -512,7 +522,7 @@ object AdShield {
               }
               return origOpen ? origOpen.apply(window, arguments) : null;
             };
-          } catch (e) {}
+          } catch (e) { debugLog('window-open', e); }
 
           // 3. Careful invisible overlay trap detection (never touches video players, modals, search or nav)
           function isOverlayTrap(el) {
@@ -559,7 +569,7 @@ object AdShield {
                   report('overlay', hint);
                 }
               }
-            } catch (e) {}
+            } catch (e) { debugLog('sweep', e); }
           }
 
           // 4. Capture-phase click inspection: blocks invisible traps & records real visible user taps
@@ -594,7 +604,7 @@ object AdShield {
                   return false;
                 }
               }
-            } catch (e) {}
+            } catch (e) { debugLog('pointerdown', e); }
           }, true);
 
           // 5. Block synthetic programmatic clicks on detached/hidden anchors when Popup Block is active
@@ -612,18 +622,18 @@ object AdShield {
                       return;
                     }
                   }
-                } catch (e) {}
+                } catch (e) { debugLog('anchor-click-check', e); }
               }
               return origClick.apply(this, arguments);
             };
-          } catch (e) {}
+          } catch (e) { debugLog('anchor-click-hook', e); }
 
           sweepOverlays();
           setInterval(sweepOverlays, 1400);
           try {
             var mo = new MutationObserver(function() { sweepOverlays(); });
             mo.observe(document.documentElement, { childList: true, subtree: true });
-          } catch (e) {}
+          } catch (e) { debugLog('mutation-observer', e); }
         })();
     """.trimIndent()
 }

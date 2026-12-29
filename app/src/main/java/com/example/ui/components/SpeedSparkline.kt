@@ -18,20 +18,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.local.DownloadSegmentEntity
 import com.example.data.model.SegmentStatus
-import com.example.ui.theme.CyanBright
-import com.example.ui.theme.CyanPrimary
-import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.theme.AeroTheme
 import com.example.ui.theme.GlassHighlight
-import com.example.ui.theme.VioletSecondary
 import kotlin.math.max
 
 @Composable
 fun SpeedSparkline(
     samples: List<Long>,
     modifier: Modifier = Modifier,
-    lineColor: Color = CyanPrimary,
+    lineColor: Color = Color.Unspecified,
     height: Dp = 68.dp
 ) {
+    val palette = AeroTheme.palette
+    val resolvedLine = if (lineColor == Color.Unspecified) palette.primary else lineColor
+
     Canvas(
         modifier = modifier
             .fillMaxWidth()
@@ -41,7 +41,6 @@ fun SpeedSparkline(
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
 
-        // Subtle horizontal baseline grid
         val gridColor = Color.White.copy(alpha = 0.06f)
         drawLine(gridColor, Offset(0f, h * 0.25f), Offset(w, h * 0.25f), strokeWidth = 1f)
         drawLine(gridColor, Offset(0f, h * 0.55f), Offset(w, h * 0.55f), strokeWidth = 1f)
@@ -80,7 +79,7 @@ fun SpeedSparkline(
         drawPath(
             path = fillPath,
             brush = Brush.verticalGradient(
-                colors = listOf(lineColor.copy(alpha = 0.32f), Color.Transparent),
+                colors = listOf(resolvedLine.copy(alpha = 0.32f), Color.Transparent),
                 startY = 0f,
                 endY = h
             )
@@ -88,20 +87,19 @@ fun SpeedSparkline(
 
         drawPath(
             path = linePath,
-            brush = Brush.horizontalGradient(listOf(VioletSecondary, lineColor, CyanBright)),
+            brush = Brush.horizontalGradient(listOf(palette.secondary, resolvedLine, palette.primaryBright)),
             style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
 
-        // Glowing endpoint dot
         val lastNorm = (safeSamples.last().toFloat() / maxVal).coerceIn(0f, 1f)
         val lastY = (topPad + usableH) - (lastNorm * usableH)
         drawCircle(
-            color = lineColor.copy(alpha = 0.28f),
+            color = resolvedLine.copy(alpha = 0.28f),
             radius = 7.dp.toPx(),
             center = Offset(w - 2.dp.toPx(), lastY)
         )
         drawCircle(
-            color = CyanBright,
+            color = palette.primaryBright,
             radius = 3.2.dp.toPx(),
             center = Offset(w - 2.dp.toPx(), lastY)
         )
@@ -116,6 +114,7 @@ fun SegmentMapBar(
     modifier: Modifier = Modifier,
     height: Dp = 8.dp
 ) {
+    val palette = AeroTheme.palette
     Canvas(
         modifier = modifier
             .fillMaxWidth()
@@ -125,7 +124,6 @@ fun SegmentMapBar(
         val h = size.height
         val radius = CornerRadius(h / 2f, h / 2f)
 
-        // Track background
         drawRoundRect(
             color = GlassHighlight,
             topLeft = Offset.Zero,
@@ -135,7 +133,7 @@ fun SegmentMapBar(
 
         if (isCompleted) {
             drawRoundRect(
-                brush = Brush.horizontalGradient(listOf(CyanPrimary, EmeraldSuccess)),
+                brush = Brush.horizontalGradient(listOf(palette.primary, palette.success)),
                 topLeft = Offset.Zero,
                 size = Size(w, h),
                 cornerRadius = radius
@@ -147,7 +145,7 @@ fun SegmentMapBar(
             val fillW = w * overallProgress.coerceIn(0f, 1f)
             if (fillW > 0f) {
                 drawRoundRect(
-                    brush = Brush.horizontalGradient(listOf(VioletSecondary, CyanPrimary)),
+                    brush = Brush.horizontalGradient(listOf(palette.secondary, palette.primary)),
                     topLeft = Offset.Zero,
                     size = Size(fillW, h),
                     cornerRadius = radius
@@ -173,10 +171,10 @@ fun SegmentMapBar(
             val fillW = cellWidth * seg.progressFraction.coerceIn(0f, 1f)
             if (fillW > 0f) {
                 val color = when (seg.segmentStatus) {
-                    SegmentStatus.DONE -> EmeraldSuccess
-                    SegmentStatus.ACTIVE -> CyanPrimary
-                    SegmentStatus.ERROR -> Color(0xFFF87171)
-                    SegmentStatus.PENDING -> VioletSecondary.copy(alpha = 0.7f)
+                    SegmentStatus.DONE -> palette.success
+                    SegmentStatus.ACTIVE -> palette.primary
+                    SegmentStatus.ERROR -> palette.error
+                    SegmentStatus.PENDING -> palette.secondary.copy(alpha = 0.7f)
                 }
                 drawRoundRect(
                     color = color,

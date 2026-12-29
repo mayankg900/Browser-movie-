@@ -1,6 +1,7 @@
 package com.example.data.model
 
 import com.example.engine.RedirectGuardMode
+import com.example.ui.theme.AeroThemeId
 
 enum class DownloadStatus {
     QUEUED,
@@ -38,8 +39,8 @@ enum class SearchEngine(val label: String, val queryUrlPrefix: String) {
 enum class DownloadFilter(val label: String) {
     ALL("All"),
     ACTIVE("Active"),
-    PAUSED("Paused"),
-    COMPLETED("Done")
+    VIDEOS("Videos"),
+    COMPLETED("Completed")
 }
 
 data class SniffedMedia(
@@ -50,6 +51,7 @@ data class SniffedMedia(
     val contentLength: Long = -1L,
     val pageUrl: String = "",
     val referer: String = "",
+    val origin: String = "",
     val cookies: String = "",
     val userAgent: String = "",
     val discoveredAt: Long = System.currentTimeMillis()
@@ -89,6 +91,7 @@ data class NetworkStatus(
 )
 
 data class AppSettings(
+    val appTheme: AeroThemeId = AeroThemeId.OBSIDIAN_CYAN,
     val boostProfile: BoostProfile = BoostProfile.TURBO,
     val defaultThreads: Int = 8,
     val maxConcurrentDownloads: Int = 3,
@@ -117,6 +120,7 @@ data class PendingDownloadRequest(
     val mimeType: String = "",
     val contentLength: Long = -1L,
     val referer: String = "",
+    val origin: String = "",
     val cookies: String = "",
     val userAgent: String = ""
 )

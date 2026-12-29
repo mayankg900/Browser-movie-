@@ -36,7 +36,7 @@ object FileSecurityScanner {
     private val sideloadExtensions = setOf("apk", "xapk", "apks", "apkm", "aab")
 
     private val mediaExtensions = setOf(
-        "mp4", "m4v", "mov", "mkv", "webm", "avi", "flv", "wmv", "3gp",
+        "mp4", "m4v", "mov", "mkv", "webm", "avi", "flv", "wmv", "3gp", "ts", "m2ts",
         "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus",
         "jpg", "jpeg", "png", "webp", "gif"
     )

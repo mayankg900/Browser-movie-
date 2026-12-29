@@ -258,6 +258,7 @@ fun NewDownloadSheet(
                         mimeType = initialRequest?.mimeType.orEmpty(),
                         contentLength = initialRequest?.contentLength ?: -1L,
                         referer = initialRequest?.referer.orEmpty(),
+                        origin = initialRequest?.origin.orEmpty(),
                         cookies = initialRequest?.cookies.orEmpty(),
                         userAgent = initialRequest?.userAgent.orEmpty()
                     )

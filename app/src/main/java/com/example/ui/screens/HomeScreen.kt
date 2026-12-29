@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,6 +33,8 @@ import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Wifi
@@ -37,6 +43,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -44,6 +51,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,15 +62,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.cinema.CinemaLibraryStore
+import com.example.cinema.CinemaMath
+import com.example.cinema.CinemaVideoItem
+import com.example.cinema.VideoThumbnailCache
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.DownloadWithSegments
 import com.example.data.model.AppSettings
@@ -72,17 +91,7 @@ import com.example.ui.components.DownloadCard
 import com.example.ui.components.GlassCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
-import com.example.ui.theme.CyanPrimary
-import com.example.ui.theme.EmeraldSuccess
-import com.example.ui.theme.GlassBorderTop
-import com.example.ui.theme.GlassFillStrong
-import com.example.ui.theme.ObsidianBase
-import com.example.ui.theme.ObsidianElevated
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextOnAccent
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
-import com.example.ui.theme.VioletSecondary
+import com.example.ui.theme.AeroTheme
 
 @Composable
 fun HomeScreen(
@@ -101,11 +110,38 @@ fun HomeScreen(
     onPauseDownload: (Long) -> Unit,
     onResumeDownload: (Long) -> Unit,
     onOpenFile: (DownloadWithSegments) -> Unit,
+    onPlayInCinema: (DownloadWithSegments) -> Unit,
     onShareFile: (DownloadWithSegments) -> Unit,
     onDeleteDownload: (Long) -> Unit,
+    onOpenCinemaHub: () -> Unit,
+    onResumeCinemaItem: (CinemaVideoItem) -> Unit,
     contentPadding: PaddingValues
 ) {
+    val palette = AeroTheme.palette
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showAddBookmarkDialog by remember { mutableStateOf(false) }
+
+    val cinemaHistory by CinemaLibraryStore.historyFlow.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        CinemaLibraryStore.loadHistory(context)
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                CinemaLibraryStore.loadHistory(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val continueWatching = remember(cinemaHistory) {
+        cinemaHistory.filter { item ->
+            item.positionMs > 0L && (item.durationMs <= 5_000L || item.progressFraction < 0.96f)
+        }.ifEmpty { cinemaHistory.take(6) }.take(10)
+    }
 
     val activeDownloads = remember(downloads) {
         downloads.filter {
@@ -133,7 +169,7 @@ fun HomeScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Header brand bar
+        // Header brand bar + Cinema Hub shortcut
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -144,25 +180,52 @@ fun HomeScreen(
                         Text(
                             text = "Aero",
                             style = MaterialTheme.typography.headlineMedium,
-                            color = TextPrimary
+                            color = palette.textPrimary
                         )
                         Text(
                             text = "DL",
                             style = MaterialTheme.typography.headlineMedium,
-                            color = CyanPrimary
+                            color = palette.primary
                         )
                     }
                     Text(
-                        text = "${settings.boostProfile.label} • ${settings.defaultThreads}-Thread Engine",
+                        text = "${settings.appTheme.label} • ${settings.defaultThreads}-Thread Engine",
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
+                        color = palette.textSecondary
                     )
                 }
-                StatusPill(
-                    label = if (networkStatus.isConnected) networkStatus.transportLabel else "Offline",
-                    accentColor = if (networkStatus.isConnected) EmeraldSuccess else TextMuted,
-                    icon = Icons.Rounded.Wifi
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = palette.primary.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.42f)),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenCinemaHub)
+                            .testTag("home_open_cinema_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.PlayCircle, contentDescription = "Open Aero Cinema", tint = palette.primary, modifier = Modifier.size(14.dp))
+                            Text(
+                                "Cinema",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = palette.primary
+                            )
+                        }
+                    }
+                    StatusPill(
+                        label = if (networkStatus.isConnected) networkStatus.transportLabel else "Offline",
+                        accentColor = if (networkStatus.isConnected) palette.success else palette.textMuted,
+                        icon = Icons.Rounded.Wifi
+                    )
+                }
             }
         }
 
@@ -171,7 +234,7 @@ fun HomeScreen(
             GlassCard(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(26.dp),
-                accentBorderColor = CyanPrimary
+                accentBorderColor = palette.primary
             ) {
                 Box(
                     modifier = Modifier
@@ -186,15 +249,14 @@ fun HomeScreen(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
-                    // Atmospheric left-to-right scrim for crisp readability
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.horizontalGradient(
                                     colors = listOf(
-                                        ObsidianBase.copy(alpha = 0.90f),
-                                        ObsidianBase.copy(alpha = 0.56f),
+                                        palette.base.copy(alpha = 0.92f),
+                                        palette.base.copy(alpha = 0.56f),
                                         Color.Transparent
                                     )
                                 )
@@ -208,7 +270,7 @@ fun HomeScreen(
                     ) {
                         StatusPill(
                             label = if (settings.adShieldEnabled) "AD SHIELD ON" else "SHIELD OFF",
-                            accentColor = if (settings.adShieldEnabled) CyanPrimary else TextMuted,
+                            accentColor = if (settings.adShieldEnabled) palette.primary else palette.textMuted,
                             icon = Icons.Rounded.Shield
                         )
                         Column {
@@ -217,13 +279,13 @@ fun HomeScreen(
                                 Text(
                                     text = speedNum,
                                     style = MaterialTheme.typography.displaySmall,
-                                    color = TextPrimary
+                                    color = palette.textPrimary
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = speedUnit,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = CyanPrimary,
+                                    color = palette.primary,
                                     modifier = Modifier.padding(bottom = 6.dp)
                                 )
                             }
@@ -231,12 +293,40 @@ fun HomeScreen(
                                 text = if (activeDownloads.isNotEmpty()) {
                                     "${activeDownloads.size} active multi-thread transfer(s)"
                                 } else {
-                                    "Ready for 16-thread turbo downloads"
+                                    "16-thread downloader & GPU HDR Cinema"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
+                                color = palette.textSecondary
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // Continue Watching Cinema Carousel
+        if (continueWatching.isNotEmpty()) {
+            item {
+                SectionHeader(
+                    title = "Continue Watching",
+                    trailing = {
+                        TextButton(onClick = onOpenCinemaHub) {
+                            Text("Open Cinema", color = palette.primary)
+                        }
+                    },
+                    bottomPadding = 2.dp
+                )
+            }
+            item {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.testTag("home_continue_watching_carousel")
+                ) {
+                    items(continueWatching, key = { it.uri }) { video ->
+                        ContinueWatchingCard(
+                            item = video,
+                            onClick = { onResumeCinemaItem(video) }
+                        )
                     }
                 }
             }
@@ -251,7 +341,7 @@ fun HomeScreen(
                 QuickStatCard(
                     label = "Active",
                     value = "${activeDownloads.size}",
-                    accent = CyanPrimary,
+                    accent = palette.primary,
                     icon = Icons.Rounded.Download,
                     onClick = onOpenDownloadsTab,
                     modifier = Modifier.weight(1f)
@@ -259,7 +349,7 @@ fun HomeScreen(
                 QuickStatCard(
                     label = "Done",
                     value = "$completedCount",
-                    accent = EmeraldSuccess,
+                    accent = palette.success,
                     icon = Icons.Rounded.CheckCircle,
                     onClick = onOpenDownloadsTab,
                     modifier = Modifier.weight(1f)
@@ -267,7 +357,7 @@ fun HomeScreen(
                 QuickStatCard(
                     label = "Threads",
                     value = "${settings.defaultThreads}x",
-                    accent = VioletSecondary,
+                    accent = palette.secondary,
                     icon = Icons.Rounded.Bolt,
                     onClick = onOpenBoostTab,
                     modifier = Modifier.weight(1f)
@@ -293,37 +383,37 @@ fun HomeScreen(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(CyanPrimary.copy(alpha = 0.16f)),
+                            .background(palette.primary.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Link,
                             contentDescription = null,
-                            tint = CyanPrimary,
+                            tint = palette.primary,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Direct Turbo Download",
+                            text = "Direct Turbo / HLS Download",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = TextPrimary
+                            color = palette.textPrimary
                         )
                         Text(
-                            text = "Paste any video or file URL to accelerate",
+                            text = "Paste MP4, MKV, .m3u8 HLS or file URL",
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
+                            color = palette.textSecondary
                         )
                     }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = CyanPrimary
+                        color = palette.primary
                     ) {
                         Text(
                             text = "Add URL",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = TextOnAccent,
+                            color = palette.onAccent,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                         )
                     }
@@ -343,11 +433,11 @@ fun HomeScreen(
                         Icon(
                             imageVector = Icons.Outlined.Add,
                             contentDescription = null,
-                            tint = CyanPrimary,
+                            tint = palette.primary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("Add Site", color = CyanPrimary)
+                        Text("Add Site", color = palette.primary)
                     }
                 },
                 bottomPadding = 2.dp
@@ -392,7 +482,7 @@ fun HomeScreen(
                     Icon(
                         imageVector = Icons.Outlined.Language,
                         contentDescription = null,
-                        tint = VioletSecondary,
+                        tint = palette.secondary,
                         modifier = Modifier.size(22.dp)
                     )
                     Spacer(Modifier.width(12.dp))
@@ -400,18 +490,18 @@ fun HomeScreen(
                         Text(
                             text = "Open Inbuilt Smart Browser",
                             style = MaterialTheme.typography.titleSmall,
-                            color = TextPrimary
+                            color = palette.textPrimary
                         )
                         Text(
-                            text = "Browse any website with Ad Shield & video sniffer",
+                            text = "Fullscreen video, Ad Shield & live HLS sniffer",
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
+                            color = palette.textSecondary
                         )
                     }
                     Icon(
                         imageVector = Icons.Rounded.ArrowForward,
                         contentDescription = null,
-                        tint = TextSecondary,
+                        tint = palette.textSecondary,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -425,7 +515,7 @@ fun HomeScreen(
                     title = "Active Transfers",
                     trailing = {
                         TextButton(onClick = onOpenDownloadsTab) {
-                            Text("View All", color = CyanPrimary)
+                            Text("View All", color = palette.primary)
                         }
                     },
                     bottomPadding = 2.dp
@@ -438,6 +528,7 @@ fun HomeScreen(
                     onPause = { onPauseDownload(item.download.id) },
                     onResume = { onResumeDownload(item.download.id) },
                     onOpen = { onOpenFile(item) },
+                    onPlayInCinema = { onPlayInCinema(item) },
                     onShare = { onShareFile(item) },
                     onDelete = { onDeleteDownload(item.download.id) }
                 )
@@ -457,6 +548,118 @@ fun HomeScreen(
 }
 
 @Composable
+private fun ContinueWatchingCard(
+    item: CinemaVideoItem,
+    onClick: () -> Unit
+) {
+    val palette = AeroTheme.palette
+    val context = LocalContext.current
+    var thumb by remember(item.uri) { mutableStateOf<Bitmap?>(VideoThumbnailCache.peekThumbnail(item.uri)) }
+    var resPill by remember(item.uri) { mutableStateOf(item.resolutionLabel.ifBlank { VideoThumbnailCache.peekResolution(item.uri) }) }
+
+    LaunchedEffect(item.uri) {
+        if (thumb == null || resPill.isBlank()) {
+            val meta = VideoThumbnailCache.load(context, item.uri, item.positionMs)
+            if (meta.thumbnail != null) thumb = meta.thumbnail
+            if (resPill.isBlank() && meta.resolutionLabel.isNotBlank()) resPill = meta.resolutionLabel
+        }
+    }
+
+    GlassCard(
+        modifier = Modifier.width(198.dp),
+        shape = RoundedCornerShape(20.dp),
+        accentBorderColor = palette.primary.copy(alpha = 0.55f),
+        onClick = onClick
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .background(palette.elevated),
+                contentAlignment = Alignment.Center
+            ) {
+                if (thumb != null && !thumb!!.isRecycled) {
+                    Image(
+                        bitmap = thumb!!.asImageBitmap(),
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.Movie,
+                        contentDescription = null,
+                        tint = palette.primary.copy(alpha = 0.65f),
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)))
+                        )
+                )
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = "Resume",
+                    tint = Color.White,
+                    modifier = Modifier.size(34.dp)
+                )
+                if (resPill.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.Black.copy(alpha = 0.68f),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                    ) {
+                        Text(
+                            text = resPill,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = palette.primary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                if (item.progressFraction > 0f) {
+                    LinearProgressIndicator(
+                        progress = { item.progressFraction },
+                        color = palette.primary,
+                        trackColor = Color.White.copy(alpha = 0.22f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .align(Alignment.BottomCenter)
+                    )
+                }
+            }
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val timeLine = if (item.durationMs > 1_000L) {
+                    val left = (item.durationMs - item.positionMs).coerceAtLeast(0L)
+                    "${CinemaMath.formatTimecode(left)} left"
+                } else {
+                    item.sourceTag
+                }
+                Text(
+                    text = timeLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun QuickStatCard(
     label: String,
     value: String,
@@ -465,29 +668,17 @@ private fun QuickStatCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val palette = AeroTheme.palette
     GlassCard(
         modifier = modifier,
         shape = RoundedCornerShape(18.dp),
         onClick = onClick
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(18.dp)
-            )
+            Icon(imageVector = icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
             Spacer(Modifier.height(6.dp))
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleLarge,
-                color = TextPrimary
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary
-            )
+            Text(text = value, style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+            Text(text = label, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
         }
     }
 }
@@ -499,10 +690,11 @@ private fun PortalCard(
     onDelete: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
+    val palette = AeroTheme.palette
     val accent = when (bookmark.accentKey) {
-        "violet" -> VioletSecondary
-        "emerald" -> EmeraldSuccess
-        else -> CyanPrimary
+        "violet" -> palette.secondary
+        "emerald" -> palette.success
+        else -> palette.primary
     }
 
     GlassCard(
@@ -540,7 +732,7 @@ private fun PortalCard(
                         Icon(
                             imageVector = Icons.Outlined.DeleteOutline,
                             contentDescription = "Remove site",
-                            tint = TextMuted,
+                            tint = palette.textMuted,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -565,7 +757,7 @@ private fun PortalCard(
             Text(
                 text = bookmark.title,
                 style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary,
+                color = palette.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -586,13 +778,14 @@ private fun AddBookmarkDialog(
     onDismiss: () -> Unit,
     onSave: (title: String, url: String) -> Unit
 ) {
+    val palette = AeroTheme.palette
     var title by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = GlassFillStrong,
-        title = { Text("Add Website Bookmark", color = TextPrimary) },
+        containerColor = palette.glassFillStrong,
+        title = { Text("Add Website Bookmark", color = palette.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -601,10 +794,10 @@ private fun AddBookmarkDialog(
                     label = { Text("Site Name") },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = CyanPrimary,
-                        unfocusedBorderColor = GlassBorderTop,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary
+                        focusedBorderColor = palette.primary,
+                        unfocusedBorderColor = palette.glassBorderTop,
+                        focusedTextColor = palette.textPrimary,
+                        unfocusedTextColor = palette.textPrimary
                     )
                 )
                 OutlinedTextField(
@@ -614,10 +807,10 @@ private fun AddBookmarkDialog(
                     placeholder = { Text("https://example.com") },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = CyanPrimary,
-                        unfocusedBorderColor = GlassBorderTop,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary
+                        focusedBorderColor = palette.primary,
+                        unfocusedBorderColor = palette.glassBorderTop,
+                        focusedTextColor = palette.textPrimary,
+                        unfocusedTextColor = palette.textPrimary
                     )
                 )
             }
@@ -627,9 +820,9 @@ private fun AddBookmarkDialog(
                 onClick = { onSave(title, url) },
                 enabled = url.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = CyanPrimary,
-                    contentColor = TextOnAccent,
-                    disabledContainerColor = ObsidianElevated
+                    containerColor = palette.primary,
+                    contentColor = palette.onAccent,
+                    disabledContainerColor = palette.elevated
                 )
             ) {
                 Text("Save")
@@ -637,7 +830,7 @@ private fun AddBookmarkDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = TextSecondary)
+                Text("Cancel", color = palette.textSecondary)
             }
         }
     )

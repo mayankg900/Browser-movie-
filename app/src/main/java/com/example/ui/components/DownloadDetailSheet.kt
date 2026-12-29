@@ -1,6 +1,8 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,6 +10,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -26,6 +30,7 @@ import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
@@ -41,31 +46,34 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.cinema.CinemaLibraryStore
+import com.example.cinema.VideoThumbnailCache
 import com.example.data.local.DownloadWithSegments
 import com.example.data.model.DownloadStatus
 import com.example.data.model.SegmentStatus
 import com.example.engine.FormatUtils
+import com.example.engine.HlsStreamDownloader
 import com.example.engine.SecurityVerdict
-import com.example.ui.theme.AmberWarning
-import com.example.ui.theme.CoralError
-import com.example.ui.theme.CyanPrimary
-import com.example.ui.theme.EmeraldSuccess
-import com.example.ui.theme.GlassFillStrong
-import com.example.ui.theme.ObsidianElevated
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextOnAccent
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
-import com.example.ui.theme.VioletSecondary
+import com.example.ui.theme.AeroTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,18 +85,40 @@ fun DownloadDetailSheet(
     onOpen: () -> Unit,
     onShare: () -> Unit,
     onRescan: () -> Unit,
-    onVerifyVirusTotal: (sha256: String) -> Unit
+    onVerifyVirusTotal: (sha256: String) -> Unit,
+    onPlayInCinema: (() -> Unit)? = null
 ) {
+    val palette = AeroTheme.palette
+    val context = LocalContext.current
     val entity = item.download
     val status = entity.downloadStatus
     val sortedSegments = item.segments.sortedBy { it.segmentIndex }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboardManager.current
+    val isVideo = CinemaLibraryStore.isPlayableVideoFileName(entity.fileName, entity.mimeType)
+    val isHls = HlsStreamDownloader.isHlsUrl(entity.url, entity.mimeType)
+
+    val thumbSource = if (status == DownloadStatus.COMPLETED && isVideo) {
+        entity.mediaStoreUri.ifBlank { entity.savePath }
+    } else ""
+    var thumbBitmap by remember(thumbSource) {
+        mutableStateOf<Bitmap?>(if (thumbSource.isNotBlank()) VideoThumbnailCache.peekThumbnail(thumbSource) else null)
+    }
+    var resolutionPill by remember(thumbSource) {
+        mutableStateOf(if (thumbSource.isNotBlank()) VideoThumbnailCache.peekResolution(thumbSource) else "")
+    }
+    LaunchedEffect(thumbSource) {
+        if (thumbSource.isNotBlank()) {
+            val meta = VideoThumbnailCache.load(context, thumbSource)
+            if (meta.thumbnail != null) thumbBitmap = meta.thumbnail
+            if (meta.resolutionLabel.isNotBlank()) resolutionPill = meta.resolutionLabel
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = GlassFillStrong,
+        containerColor = palette.glassFillStrong,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
@@ -97,10 +127,55 @@ fun DownloadDetailSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 26.dp)
         ) {
+            if (thumbBitmap != null && !thumbBitmap!!.isRecycled) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 7f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable { onPlayInCinema?.invoke() }
+                ) {
+                    Image(
+                        bitmap = thumbBitmap!!.asImageBitmap(),
+                        contentDescription = entity.fileName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))))
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.PlayCircle,
+                        contentDescription = "Play in Cinema",
+                        tint = Color.White,
+                        modifier = Modifier
+                            .size(46.dp)
+                            .align(Alignment.Center)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StatusPill(label = if (isHls) "HLS" else FormatUtils.fileExtension(entity.fileName).ifBlank { "VIDEO" })
+                        if (resolutionPill.isNotBlank()) {
+                            StatusPill(label = resolutionPill, accentColor = palette.secondary)
+                        }
+                        if (entity.securityVerdict == SecurityVerdict.CLEAN) {
+                            StatusPill(label = "Verified Safe", accentColor = palette.success, icon = Icons.Rounded.VerifiedUser)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+
             Text(
                 text = entity.fileName,
                 style = MaterialTheme.typography.titleLarge,
-                color = TextPrimary,
+                color = palette.textPrimary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -108,7 +183,7 @@ fun DownloadDetailSheet(
             Text(
                 text = entity.url,
                 style = MaterialTheme.typography.bodySmall,
-                color = TextMuted,
+                color = palette.textMuted,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -122,32 +197,31 @@ fun DownloadDetailSheet(
                 MetricTile(
                     label = "LIVE SPEED",
                     value = FormatUtils.formatSpeed(entity.speedBytesPerSec),
-                    color = CyanPrimary,
+                    color = palette.primary,
                     modifier = Modifier.weight(1f)
                 )
                 MetricTile(
                     label = "PEAK",
                     value = FormatUtils.formatSpeed(entity.peakSpeedBytesPerSec),
-                    color = EmeraldSuccess,
+                    color = palette.success,
                     modifier = Modifier.weight(1f)
                 )
                 MetricTile(
                     label = "THREADS",
-                    value = if (entity.supportsRanges) "${entity.threadCount}x Range" else "1x Stream",
-                    color = VioletSecondary,
+                    value = if (isHls) "${entity.threadCount}x HLS" else if (entity.supportsRanges) "${entity.threadCount}x Range" else "1x Stream",
+                    color = palette.secondary,
                     modifier = Modifier.weight(1f)
                 )
             }
 
-            // Real File Virus & Integrity Security Audit Panel
             if (status == DownloadStatus.COMPLETED) {
                 Spacer(Modifier.height(14.dp))
                 val verdict = entity.securityVerdict
                 val secColor = when (verdict) {
-                    SecurityVerdict.CLEAN -> EmeraldSuccess
-                    SecurityVerdict.CAUTION -> AmberWarning
-                    SecurityVerdict.DANGEROUS -> CoralError
-                    else -> CyanPrimary
+                    SecurityVerdict.CLEAN -> palette.success
+                    SecurityVerdict.CAUTION -> palette.warning
+                    SecurityVerdict.DANGEROUS -> palette.error
+                    else -> palette.primary
                 }
                 val secIcon = when (verdict) {
                     SecurityVerdict.CLEAN -> Icons.Rounded.VerifiedUser
@@ -182,7 +256,7 @@ fun DownloadDetailSheet(
                                 Text(
                                     text = entity.securitySummary.ifBlank { "Tap Re-Scan to run SHA-256 & header audit" },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary,
+                                    color = palette.textSecondary,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -195,7 +269,7 @@ fun DownloadDetailSheet(
                                 Text(
                                     text = "• $finding",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = TextPrimary.copy(alpha = 0.85f)
+                                    color = palette.textPrimary.copy(alpha = 0.85f)
                                 )
                             }
                         }
@@ -206,23 +280,21 @@ fun DownloadDetailSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(ObsidianElevated.copy(alpha = 0.7f))
-                                    .clickable {
-                                        clipboard.setText(AnnotatedString(entity.sha256Hash))
-                                    }
+                                    .background(palette.elevated.copy(alpha = 0.7f))
+                                    .clickable { clipboard.setText(AnnotatedString(entity.sha256Hash)) }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = "SHA-256: ${entity.sha256Hash.take(18)}…${entity.sha256Hash.takeLast(8)}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = TextSecondary,
+                                    color = palette.textSecondary,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Icon(
                                     Icons.Outlined.ContentCopy,
                                     contentDescription = "Copy SHA-256",
-                                    tint = CyanPrimary,
+                                    tint = palette.primary,
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
@@ -237,18 +309,18 @@ fun DownloadDetailSheet(
                                 onClick = onRescan,
                                 modifier = Modifier.testTag("rescan_file_button")
                             ) {
-                                Icon(Icons.Outlined.Refresh, null, tint = CyanPrimary, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Outlined.Refresh, null, tint = palette.primary, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Re-Scan", color = CyanPrimary, style = MaterialTheme.typography.labelMedium)
+                                Text("Re-Scan", color = palette.primary, style = MaterialTheme.typography.labelMedium)
                             }
                             if (entity.sha256Hash.isNotBlank()) {
                                 TextButton(
                                     onClick = { onVerifyVirusTotal(entity.sha256Hash) },
                                     modifier = Modifier.testTag("virustotal_check_button")
                                 ) {
-                                    Icon(Icons.Rounded.OpenInNew, null, tint = VioletSecondary, modifier = Modifier.size(15.dp))
+                                    Icon(Icons.Rounded.OpenInNew, null, tint = palette.secondary, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("VirusTotal Check", color = VioletSecondary, style = MaterialTheme.typography.labelMedium)
+                                    Text("VirusTotal Check", color = palette.secondary, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
@@ -268,17 +340,12 @@ fun DownloadDetailSheet(
             Spacer(Modifier.height(12.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.Bolt,
-                    contentDescription = null,
-                    tint = CyanPrimary,
-                    modifier = Modifier.size(16.dp)
-                )
+                Icon(Icons.Rounded.Bolt, null, tint = palette.primary, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = "Thread Map (${sortedSegments.size} segments)",
                     style = MaterialTheme.typography.titleSmall,
-                    color = TextPrimary
+                    color = palette.textPrimary
                 )
             }
 
@@ -287,21 +354,21 @@ fun DownloadDetailSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 180.dp),
+                    .heightIn(max = 150.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(sortedSegments, key = { it.segmentIndex }) { seg ->
                     val segColor = when (seg.segmentStatus) {
-                        SegmentStatus.DONE -> EmeraldSuccess
-                        SegmentStatus.ACTIVE -> CyanPrimary
-                        SegmentStatus.ERROR -> CoralError
-                        SegmentStatus.PENDING -> VioletSecondary
+                        SegmentStatus.DONE -> palette.success
+                        SegmentStatus.ACTIVE -> palette.primary
+                        SegmentStatus.ERROR -> palette.error
+                        SegmentStatus.PENDING -> palette.secondary
                     }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(ObsidianElevated.copy(alpha = 0.7f))
+                            .background(palette.elevated.copy(alpha = 0.7f))
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -315,17 +382,11 @@ fun DownloadDetailSheet(
                             LinearProgressIndicator(
                                 progress = { seg.progressFraction },
                                 color = segColor,
-                                trackColor = TextMuted.copy(alpha = 0.2f),
+                                trackColor = palette.textMuted.copy(alpha = 0.2f),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(5.dp)
                                     .clip(RoundedCornerShape(4.dp))
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                text = "${FormatUtils.formatBytes(seg.downloadedBytes)} / ${FormatUtils.formatBytes(seg.totalBytes)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
                             )
                         }
                         Spacer(Modifier.width(10.dp))
@@ -344,13 +405,41 @@ fun DownloadDetailSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (status == DownloadStatus.COMPLETED) {
+                if (status == DownloadStatus.COMPLETED && isVideo && onPlayInCinema != null) {
+                    Button(
+                        onClick = onPlayInCinema,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.primary,
+                            contentColor = palette.onAccent
+                        ),
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .height(48.dp)
+                            .testTag("detail_play_cinema_button")
+                    ) {
+                        Icon(Icons.Rounded.PlayCircle, null, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Play in Cinema", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = onShare,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(0.7f)
+                            .height(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Share, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Share")
+                    }
+                } else if (status == DownloadStatus.COMPLETED) {
                     Button(
                         onClick = onOpen,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (entity.securityVerdict == SecurityVerdict.DANGEROUS) CoralError else CyanPrimary,
-                            contentColor = TextOnAccent
+                            containerColor = if (entity.securityVerdict == SecurityVerdict.DANGEROUS) palette.error else palette.primary,
+                            contentColor = palette.onAccent
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -376,8 +465,8 @@ fun DownloadDetailSheet(
                         onClick = onPause,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = AmberWarning,
-                            contentColor = TextOnAccent
+                            containerColor = palette.warning,
+                            contentColor = palette.onAccent
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -392,8 +481,8 @@ fun DownloadDetailSheet(
                         onClick = onResume,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = CyanPrimary,
-                            contentColor = TextOnAccent
+                            containerColor = palette.primary,
+                            contentColor = palette.onAccent
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -413,21 +502,18 @@ fun DownloadDetailSheet(
 private fun MetricTile(
     label: String,
     value: String,
-    color: androidx.compose.ui.graphics.Color,
+    color: Color,
     modifier: Modifier = Modifier
 ) {
+    val palette = AeroTheme.palette
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(ObsidianElevated.copy(alpha = 0.8f))
+            .background(palette.elevated.copy(alpha = 0.8f))
             .padding(10.dp)
     ) {
         Column {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = TextMuted
-            )
+            Text(label, style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
             Spacer(Modifier.height(3.dp))
             Text(
                 text = value,

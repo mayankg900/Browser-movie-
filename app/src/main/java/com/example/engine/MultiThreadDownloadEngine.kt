@@ -221,7 +221,13 @@ class MultiThreadDownloadEngine(
             val item = repository.getDownload(downloadId)
             if (deleteLocalFile && item != null) {
                 if (item.savePath.isNotBlank()) {
-                    runCatching { File(item.savePath).delete() }
+                    val savedFile = File(item.savePath)
+                    runCatching { savedFile.delete() }
+                    savedFile.parentFile?.let { parent ->
+                        runCatching {
+                            HlsStreamDownloader.cacheDirForDownload(parent, downloadId).deleteRecursively()
+                        }
+                    }
                 }
                 if (item.mediaStoreUri.isNotBlank()) {
                     runCatching {
@@ -408,6 +414,11 @@ class MultiThreadDownloadEngine(
         val existingWithSegments = repository.getDownloadWithSegments(downloadId) ?: return
         var entity = existingWithSegments.download
         var persistedSegments = existingWithSegments.segments.sortedBy { it.segmentIndex }
+
+        if (HlsStreamDownloader.isHlsUrl(entity.url, entity.mimeType)) {
+            executeHlsDownload(downloadId, entity)
+            return
+        }
 
         if (persistedSegments.isEmpty()) {
             repository.updateDownloadStatus(downloadId, DownloadStatus.PROBING.name, 0L)
@@ -678,6 +689,122 @@ class MultiThreadDownloadEngine(
 
         repository.markDownloadCompleted(downloadId, finalSize, mediaStoreUri)
         activeSpeeds.remove(downloadId)
+    }
+
+    private suspend fun executeHlsDownload(downloadId: Long, initialEntity: DownloadEntity) {
+        repository.updateDownloadStatus(downloadId, DownloadStatus.PROBING.name, 0L)
+        val targetDir = resolveDownloadDirectory()
+        val baseFile = if (initialEntity.savePath.isNotBlank()) {
+            File(initialEntity.savePath)
+        } else {
+            uniqueFileInDir(targetDir, initialEntity.fileName)
+        }
+        val origin = MediaSniffer.extractOrigin(initialEntity.referer).orEmpty()
+        val hlsClient = if (currentSettings.parallelSocketsEnabled && initialEntity.threadCount > 1) {
+            NetworkClientProvider.parallelHttp1Client
+        } else {
+            NetworkClientProvider.downloadClient
+        }
+
+        var activeEntity = initialEntity
+        var bucketCount = 1
+
+        val result = HlsStreamDownloader.downloadHlsStream(
+            downloadId = downloadId,
+            playlistUrl = initialEntity.url,
+            targetFile = baseFile,
+            threadCount = initialEntity.threadCount.coerceIn(1, 16),
+            referer = initialEntity.referer,
+            origin = origin,
+            cookies = initialEntity.cookies,
+            userAgent = initialEntity.userAgent.ifBlank { NetworkClientProvider.DEFAULT_MOBILE_UA },
+            client = hlsClient,
+            onSegmentPlanReady = { segmentCount, isFmp4, resolvedOut ->
+                val resolvedMime = if (isFmp4) "video/mp4" else "video/mp2t"
+                bucketCount = segmentCount.coerceIn(1, 16)
+                repository.updateProbeMetadata(
+                    id = downloadId,
+                    fileName = resolvedOut.name,
+                    savePath = resolvedOut.absolutePath,
+                    mimeType = resolvedMime,
+                    totalBytes = -1L,
+                    supportsRanges = true,
+                    threadCount = initialEntity.threadCount.coerceIn(1, 16),
+                    resolvedUrl = initialEntity.url
+                )
+                activeEntity = initialEntity.copy(
+                    fileName = resolvedOut.name,
+                    savePath = resolvedOut.absolutePath,
+                    mimeType = resolvedMime,
+                    supportsRanges = true
+                )
+                val buckets = (0 until bucketCount).map { idx ->
+                    DownloadSegmentEntity(
+                        downloadId = downloadId,
+                        segmentIndex = idx,
+                        startByte = idx.toLong(),
+                        endByte = idx.toLong(),
+                        downloadedBytes = 0L,
+                        status = SegmentStatus.ACTIVE.name
+                    )
+                }
+                repository.replaceSegments(downloadId, buckets)
+                repository.updateDownloadStatus(downloadId, DownloadStatus.DOWNLOADING.name, 0L)
+            },
+            onProgress = { dlBytes, estTotal, doneSegs, totalSegs, speedBps ->
+                activeSpeeds[downloadId] = speedBps
+                repository.updateDownloadProgress(downloadId, dlBytes, estTotal, speedBps)
+                val pct = if (totalSegs > 0) ((doneSegs * 100) / totalSegs).coerceIn(0, 99) else -1
+                DownloadForegroundService.update(
+                    context = context,
+                    title = "${activeEntity.fileName} ($doneSegs/$totalSegs)",
+                    activeCount = max(1, activeJobs.size),
+                    speedBps = activeSpeeds.values.sum(),
+                    progress = pct,
+                    holdPowerLock = currentSettings.stabilityLockEnabled
+                )
+            },
+            onBucketProgress = { bucketIdx, done ->
+                repository.updateSegmentProgress(
+                    downloadId = downloadId,
+                    segmentIndex = bucketIdx,
+                    downloaded = if (done) 1L else 0L,
+                    status = if (done) SegmentStatus.DONE.name else SegmentStatus.ACTIVE.name
+                )
+            }
+        )
+
+        val finalFile = result.outputFile
+        repository.updateSecurityScan(
+            id = downloadId,
+            status = SecurityVerdict.SCANNING.name,
+            score = -1,
+            summary = "Scanning assembled HLS video...",
+            sha256 = "",
+            findings = ""
+        )
+        val scanResult = FileSecurityScanner.scanFile(finalFile, finalFile.name)
+        repository.updateSecurityScan(
+            id = downloadId,
+            status = scanResult.verdict.name,
+            score = scanResult.score,
+            summary = scanResult.summary,
+            sha256 = scanResult.sha256,
+            findings = scanResult.serializedFindings()
+        )
+        if (scanResult.verdict == SecurityVerdict.DANGEROUS) {
+            _lastNotice.value = "Threat flagged in ${finalFile.name}: review before opening"
+        }
+
+        val mediaStoreUri = if (currentSettings.autoExportToDownloads && scanResult.verdict != SecurityVerdict.DANGEROUS) {
+            exportToPublicDownloads(finalFile, finalFile.name, activeEntity.mimeType)
+        } else {
+            ""
+        }
+
+        repository.markDownloadCompleted(downloadId, result.totalBytes, mediaStoreUri)
+        activeSpeeds.remove(downloadId)
+        _lastNotice.value = "HLS video assembled (${result.segmentCount} segments): ${finalFile.name}"
     }
 
     private suspend fun flushChangedSegments(
@@ -1059,6 +1186,9 @@ class MultiThreadDownloadEngine(
 
         if (entity.referer.isNotBlank()) {
             builder.header("Referer", entity.referer)
+            MediaSniffer.extractOrigin(entity.referer)?.let { origin ->
+                builder.header("Origin", origin)
+            }
         }
         if (entity.cookies.isNotBlank()) {
             builder.header("Cookie", entity.cookies)

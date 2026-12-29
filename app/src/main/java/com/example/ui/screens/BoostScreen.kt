@@ -104,6 +104,7 @@ fun BoostScreen(
     onCancelSpeedTest: () -> Unit,
     onRunLatencyTest: () -> Unit,
     onPreWarmPool: () -> Unit,
+    onSelectTheme: (com.example.ui.theme.AeroThemeId) -> Unit,
     onSelectProfile: (BoostProfile) -> Unit,
     onChangeThreads: (Int) -> Unit,
     onChangeMaxConcurrent: (Int) -> Unit,
@@ -130,6 +131,7 @@ fun BoostScreen(
     onClearHistory: () -> Unit,
     contentPadding: PaddingValues
 ) {
+    val palette = com.example.ui.theme.AeroTheme.palette
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -148,13 +150,104 @@ fun BoostScreen(
                 Text(
                     text = "Speed Boost Lab",
                     style = MaterialTheme.typography.headlineMedium,
-                    color = TextPrimary
+                    color = palette.textPrimary
                 )
                 Text(
-                    text = "Multi-thread HTTP/2 pipeline & live network telemetry",
+                    text = "Cinema Aura themes, HTTP/2 pipeline & telemetry",
                     style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
+                    color = palette.textSecondary
                 )
+            }
+        }
+
+        // 5-Theme Cinema Aura Engine Picker
+        item {
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                accentBorderColor = palette.primary
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Cinema Aura Theme",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatusPill(
+                            label = settings.appTheme.label,
+                            accentColor = palette.primary
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        com.example.ui.theme.AeroThemeId.entries.forEach { theme ->
+                            val selected = settings.appTheme == theme
+                            val swatch = androidx.compose.ui.graphics.Color(theme.swatchHex)
+                            val secondarySwatch = androidx.compose.ui.graphics.Color(theme.secondarySwatchHex)
+                            val canvasBg = androidx.compose.ui.graphics.Color(theme.canvasHex)
+                            GlassCard(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("theme_option_${theme.name.lowercase()}"),
+                                shape = RoundedCornerShape(14.dp),
+                                containerColor = canvasBg.copy(alpha = 0.92f),
+                                accentBorderColor = if (selected) swatch else null,
+                                onClick = { onSelectTheme(theme) }
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(androidx.compose.foundation.shape.CircleShape)
+                                            .background(
+                                                androidx.compose.ui.graphics.Brush.linearGradient(
+                                                    listOf(swatch, secondarySwatch)
+                                                )
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = "Selected",
+                                                tint = androidx.compose.ui.graphics.Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = theme.label.substringBefore(' '),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) swatch else palette.textSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = settings.appTheme.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textMuted
+                    )
+                }
             }
         }
 

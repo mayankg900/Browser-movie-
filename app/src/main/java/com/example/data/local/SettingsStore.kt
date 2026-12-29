@@ -22,6 +22,7 @@ private val Context.aeroDataStore: DataStore<Preferences> by preferencesDataStor
 class SettingsStore(private val context: Context) {
 
     private object Keys {
+        val APP_THEME = stringPreferencesKey("app_theme_id")
         val BOOST_PROFILE = stringPreferencesKey("boost_profile")
         val DEFAULT_THREADS = intPreferencesKey("default_threads")
         val MAX_CONCURRENT = intPreferencesKey("max_concurrent")
@@ -45,6 +46,8 @@ class SettingsStore(private val context: Context) {
     }
 
     val settingsFlow: Flow<AppSettings> = context.aeroDataStore.data.map { prefs ->
+        val themeId = com.example.ui.theme.AeroThemeId.fromId(prefs[Keys.APP_THEME])
+        com.example.ui.theme.AeroThemePrefs.save(context, themeId)
         val profile = runCatching {
             BoostProfile.valueOf(prefs[Keys.BOOST_PROFILE] ?: BoostProfile.TURBO.name)
         }.getOrDefault(BoostProfile.TURBO)
@@ -56,6 +59,7 @@ class SettingsStore(private val context: Context) {
         }.getOrDefault(RedirectGuardMode.SMART)
 
         AppSettings(
+            appTheme = themeId,
             boostProfile = profile,
             defaultThreads = (prefs[Keys.DEFAULT_THREADS] ?: profile.defaultThreads).coerceIn(1, 16),
             maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT] ?: profile.maxConcurrent).coerceIn(1, 6),
@@ -77,6 +81,11 @@ class SettingsStore(private val context: Context) {
             githubRepo = prefs[Keys.GITHUB_REPO]?.takeIf { it.isNotBlank() } ?: "mayankg900/Browser-movie-",
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
         )
+    }
+
+    suspend fun setAppTheme(themeId: com.example.ui.theme.AeroThemeId) {
+        com.example.ui.theme.AeroThemePrefs.save(context, themeId)
+        context.aeroDataStore.edit { it[Keys.APP_THEME] = themeId.name }
     }
 
     suspend fun setBoostProfile(profile: BoostProfile) {

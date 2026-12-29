@@ -11,13 +11,13 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URI
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -72,7 +72,8 @@ data class HlsDownloadResult(
 object HlsStreamDownloader {
 
     private const val MAX_SEGMENT_RETRIES = 4
-    private const val IO_BUFFER_BYTES = 256 * 1024
+    private const val MERGE_BUFFER_BYTES = 4L * 1024L * 1024L // 4 MB fast channel transfer
+    private const val MERGE_EMIT_INTERVAL_MS = 250L
 
     fun isHlsUrl(url: String, mimeType: String = ""): Boolean {
         val lowerUrl = url.lowercase(Locale.US)
@@ -230,9 +231,6 @@ object HlsStreamDownloader {
         )
     }
 
-    /**
-     * Decrypts an AES-128-CBC HLS segment using [keyBytes] and explicit [ivBytes].
-     */
     fun decryptAes128Cbc(encrypted: ByteArray, keyBytes: ByteArray, ivBytes: ByteArray): ByteArray {
         require(keyBytes.size == 16) { "AES-128 key must be 16 bytes (got ${keyBytes.size})" }
         require(ivBytes.size == 16) { "AES-128 IV must be 16 bytes (got ${ivBytes.size})" }
@@ -241,9 +239,6 @@ object HlsStreamDownloader {
         return cipher.doFinal(encrypted)
     }
 
-    /**
-     * Per RFC 8216 §5.2, when `#EXT-X-KEY` omits IV, the 128-bit IV is the big-endian media sequence number.
-     */
     fun sequenceToIv(sequence: Long): ByteArray {
         val buf = ByteBuffer.allocate(16)
         buf.putLong(0L)
@@ -304,7 +299,8 @@ object HlsStreamDownloader {
             totalSegments: Int,
             speedBps: Long
         ) -> Unit = { _, _, _, _, _ -> },
-        onBucketProgress: suspend (bucketIndex: Int, done: Boolean) -> Unit = { _, _ -> }
+        onBucketProgress: suspend (bucketIndex: Int, done: Boolean) -> Unit = { _, _ -> },
+        onMergeProgress: suspend (percent: Int, speedBps: Long) -> Unit = { _, _ -> }
     ): HlsDownloadResult = withContext(Dispatchers.IO) {
         val resolvedUa = userAgent.ifBlank { NetworkClientProvider.DEFAULT_MOBILE_UA }
         val resolvedOrigin = origin.ifBlank { MediaSniffer.extractOrigin(referer).orEmpty() }
@@ -335,7 +331,8 @@ object HlsStreamDownloader {
             throw IOException("DRM-protected HLS stream (${drmKey.method}) is not supported")
         }
 
-        val isFmp4 = !mediaPlaylist.initMapUrl.isNullOrBlank()
+        val initMapUrl = mediaPlaylist.initMapUrl
+        val isFmp4 = !initMapUrl.isNullOrBlank()
         val desiredExt = if (isFmp4) ".mp4" else ".ts"
         val resolvedOut = ensureExtension(targetFile, desiredExt)
         resolvedOut.parentFile?.mkdirs()
@@ -349,8 +346,7 @@ object HlsStreamDownloader {
 
         // 2. Download init map segment if fMP4
         val initFile = File(cacheDir, "init.mp4")
-        val initMapUrl = mediaPlaylist.initMapUrl
-        if (isFmp4 && initMapUrl != null && (!initFile.exists() || initFile.length() == 0L)) {
+        if (!initMapUrl.isNullOrBlank() && (!initFile.exists() || initFile.length() == 0L)) {
             val initBytes = fetchBytesWithRetry(
                 client,
                 initMapUrl,
@@ -472,36 +468,52 @@ object HlsStreamDownloader {
 
         emitProgress(force = true)
 
-        // 5. Sequential assembly into final playable .ts / .mp4
-        val copyBuf = ByteArray(IO_BUFFER_BYTES)
+        // 5. Fast 4 MB FileChannel.transferTo sequential assembly with immediate per-segment deletion
+        val totalExpectedBytes = (if (initFile.exists()) initFile.length() else 0L) +
+            segFiles.sumOf { if (it.exists()) it.length() else 0L }.coerceAtLeast(1L)
         var assembledBytes = 0L
-        BufferedOutputStream(FileOutputStream(resolvedOut, false), IO_BUFFER_BYTES).use { out ->
-            if (isFmp4 && initFile.exists()) {
-                FileInputStream(initFile).use { input ->
-                    var n = input.read(copyBuf)
-                    while (n != -1) {
-                        out.write(copyBuf, 0, n)
-                        assembledBytes += n
-                        n = input.read(copyBuf)
+        val mergeStartNs = System.nanoTime()
+        var lastMergeEmitMs = 0L
+        onMergeProgress(0, 0L)
+
+        FileOutputStream(resolvedOut, false).channel.use { outChannel ->
+            suspend fun appendAndDelete(source: File) {
+                val segLen = source.length()
+                FileInputStream(source).channel.use { inChannel ->
+                    var pos = 0L
+                    while (pos < segLen) {
+                        val chunk = minOf(MERGE_BUFFER_BYTES, segLen - pos)
+                        val written = inChannel.transferTo(pos, chunk, outChannel)
+                        if (written <= 0L) throw IOException("Zero-byte transfer during HLS assembly")
+                        pos += written
+                        assembledBytes += written
                     }
                 }
+                // Delete immediately after appending so peak storage never doubles
+                runCatching { source.delete() }
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastMergeEmitMs >= MERGE_EMIT_INTERVAL_MS) {
+                    lastMergeEmitMs = nowMs
+                    val elapsedSec = ((System.nanoTime() - mergeStartNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                    val speed = (assembledBytes / elapsedSec).toLong()
+                    val pct = ((assembledBytes * 100L) / totalExpectedBytes).toInt().coerceIn(0, 99)
+                    onMergeProgress(pct, speed)
+                }
+            }
+
+            if (isFmp4 && initFile.exists()) {
+                appendAndDelete(initFile)
             }
             for (i in 0 until totalSegments) {
                 val segFile = segFiles[i]
                 if (!segFile.exists()) throw IOException("Missing HLS segment #$i during assembly")
-                FileInputStream(segFile).use { input ->
-                    var n = input.read(copyBuf)
-                    while (n != -1) {
-                        out.write(copyBuf, 0, n)
-                        assembledBytes += n
-                        n = input.read(copyBuf)
-                    }
-                }
+                appendAndDelete(segFile)
             }
-            out.flush()
+            outChannel.force(false)
         }
+        onMergeProgress(100, 0L)
 
-        // Clean up temporary segment cache only after full successful assembly
+        // Clean up temporary segment cache folder immediately after assembly
         runCatching { cacheDir.deleteRecursively() }
 
         HlsDownloadResult(
@@ -522,6 +534,18 @@ object HlsStreamDownloader {
     ): String {
         val req = buildRequest(url, referer, origin, cookies, userAgent)
         client.newCall(req).execute().use { resp ->
+            if ((resp.code == 403 || resp.code == 400) && FormatUtils.isPresignedUrl(url) &&
+                (referer.isNotBlank() || origin.isNotBlank())
+            ) {
+                // Retry once without Referer/Origin on presigned S3/R2 playlists
+                val retryReq = buildRequest(url, "", "", cookies, userAgent)
+                client.newCall(retryReq).execute().use { retryResp ->
+                    if (!retryResp.isSuccessful) {
+                        throw IOException("HLS playlist HTTP ${retryResp.code}: ${retryResp.message}")
+                    }
+                    return retryResp.body?.string() ?: throw IOException("Empty HLS playlist response")
+                }
+            }
             if (!resp.isSuccessful) {
                 throw IOException("HLS playlist HTTP ${resp.code}: ${resp.message}")
             }
@@ -539,11 +563,26 @@ object HlsStreamDownloader {
         byteRange: String?
     ): ByteArray {
         var attempt = 0
+        var stripRef = false
         var lastError: Exception? = null
         while (attempt <= MAX_SEGMENT_RETRIES) {
             try {
-                val req = buildRequest(url, referer, origin, cookies, userAgent, byteRange)
+                val req = buildRequest(
+                    url = url,
+                    referer = if (stripRef) "" else referer,
+                    origin = if (stripRef) "" else origin,
+                    cookies = cookies,
+                    userAgent = userAgent,
+                    hlsByteRange = byteRange
+                )
                 client.newCall(req).execute().use { resp ->
+                    if (!stripRef && (resp.code == 403 || resp.code == 400) &&
+                        FormatUtils.isPresignedUrl(url) &&
+                        (referer.isNotBlank() || origin.isNotBlank())
+                    ) {
+                        stripRef = true
+                        continue
+                    }
                     if (!resp.isSuccessful && resp.code != 206) {
                         throw IOException("HLS segment HTTP ${resp.code}")
                     }

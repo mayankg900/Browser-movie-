@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,10 +66,13 @@ import com.example.ui.theme.VioletSecondary
 @Composable
 fun ShieldInspectorSheet(
     settings: AppSettings,
+    activeHost: String,
+    isSiteShieldPaused: Boolean,
     filterStats: FilterEngineStats,
     totalBlockedCount: Int,
     events: List<ShieldEvent>,
     onDismiss: () -> Unit,
+    onToggleSiteShieldPause: () -> Unit,
     onToggleAdShield: (Boolean) -> Unit,
     onTogglePopupBlock: (Boolean) -> Unit,
     onToggleRedirectBlock: (Boolean) -> Unit,
@@ -100,7 +104,11 @@ fun ShieldInspectorSheet(
                 Icon(
                     imageVector = Icons.Rounded.Shield,
                     contentDescription = null,
-                    tint = if (settings.adShieldEnabled) EmeraldSuccess else TextMuted,
+                    tint = when {
+                        isSiteShieldPaused -> AmberWarning
+                        settings.adShieldEnabled -> EmeraldSuccess
+                        else -> TextMuted
+                    },
                     modifier = Modifier.size(24.dp)
                 )
                 Spacer(Modifier.width(10.dp))
@@ -111,9 +119,13 @@ fun ShieldInspectorSheet(
                         color = TextPrimary
                     )
                     Text(
-                        text = "Real-time blocker, overlay killer & redirect guard",
+                        text = if (isSiteShieldPaused && activeHost.isNotBlank()) {
+                            "Paused on $activeHost (global shield still ON)"
+                        } else {
+                            "Real-time blocker, overlay killer & redirect guard"
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
+                        color = if (isSiteShieldPaused) AmberWarning else TextSecondary
                     )
                 }
                 if (events.isNotEmpty()) {
@@ -124,6 +136,47 @@ fun ShieldInspectorSheet(
                             tint = TextSecondary
                         )
                     }
+                }
+            }
+
+            if (activeHost.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (isSiteShieldPaused) AmberWarning.copy(alpha = 0.14f)
+                            else EmeraldSuccess.copy(alpha = 0.10f)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isSiteShieldPaused) "Shield Paused on $activeHost" else "Shield Active on $activeHost",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (isSiteShieldPaused) AmberWarning else EmeraldSuccess,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Toggle OFF only for this site & auto-reload",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = !isSiteShieldPaused,
+                        onCheckedChange = { onToggleSiteShieldPause() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = TextOnAccent,
+                            checkedTrackColor = EmeraldSuccess,
+                            uncheckedThumbColor = TextOnAccent,
+                            uncheckedTrackColor = AmberWarning
+                        ),
+                        modifier = Modifier.testTag("site_shield_toggle")
+                    )
                 }
             }
 

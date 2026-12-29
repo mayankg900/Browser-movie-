@@ -129,8 +129,16 @@ fun BoostScreen(
     onDownloadUpdateApk: (UpdateCheckResult.UpdateAvailable) -> Unit,
     onClearCompleted: () -> Unit,
     onClearHistory: () -> Unit,
+    tempCacheBytes: Long = 0L,
+    onSelectStorageMode: (com.example.data.model.StorageMode) -> Unit = {},
+    onPickCustomFolder: () -> Unit = {},
+    onClearTempCache: () -> Unit = {},
     contentPadding: PaddingValues
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val volumes = remember(settings.customTreeUri, settings.storageMode) {
+        com.example.engine.StorageManager.detectVolumes(context, settings.customTreeUri)
+    }
     val palette = com.example.ui.theme.AeroTheme.palette
     LazyColumn(
         modifier = Modifier
@@ -820,6 +828,137 @@ fun BoostScreen(
                             }
                         }
                         else -> Unit
+                    }
+                }
+            }
+        }
+
+        // Storage Destination Picker & Zero-Bloat Temp Cache Cleaner
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Storage & Cache",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = palette.textPrimary
+                            )
+                            Text(
+                                text = "Write directly to Internal, SD Card, or SAF folder",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary
+                            )
+                        }
+                        StatusPill(
+                            label = FormatUtils.formatBytes(tempCacheBytes),
+                            accentColor = if (tempCacheBytes > 50L * 1024L * 1024L) palette.warning else palette.success
+                        )
+                    }
+
+                    volumes.forEach { vol ->
+                        val selected = settings.storageMode == vol.mode
+                        val subtitle = buildString {
+                            append(vol.detail)
+                            if (vol.freeBytes >= 0L) {
+                                append(" • ${FormatUtils.formatBytes(vol.freeBytes)} free")
+                            }
+                            if (vol.totalBytes > 0L) {
+                                append(" / ${FormatUtils.formatBytes(vol.totalBytes)}")
+                            }
+                        }
+                        GlassCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("storage_option_${vol.mode.name.lowercase()}"),
+                            shape = RoundedCornerShape(14.dp),
+                            containerColor = if (selected) palette.primary.copy(alpha = 0.14f) else palette.elevated,
+                            accentBorderColor = when {
+                                selected -> palette.primary
+                                vol.isLowSpace -> palette.error
+                                else -> null
+                            },
+                            onClick = {
+                                if (vol.mode == com.example.data.model.StorageMode.CUSTOM_SAF && !vol.isAvailable) {
+                                    onPickCustomFolder()
+                                } else {
+                                    onSelectStorageMode(vol.mode)
+                                }
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.Bolt,
+                                    contentDescription = null,
+                                    tint = when {
+                                        selected -> palette.primary
+                                        vol.isAvailable -> palette.textSecondary
+                                        else -> palette.warning
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = vol.label,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (selected) palette.primary else palette.textPrimary
+                                    )
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (vol.isLowSpace) palette.error else palette.textSecondary
+                                    )
+                                }
+                                if (vol.mode == com.example.data.model.StorageMode.CUSTOM_SAF) {
+                                    OutlinedButton(
+                                        onClick = onPickCustomFolder,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .height(34.dp)
+                                            .testTag("choose_custom_folder_button")
+                                    ) {
+                                        Text(
+                                            text = if (vol.isAvailable) "Change" else "Choose",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onClearTempCache,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .testTag("clear_temp_cache_button")
+                    ) {
+                        Icon(Icons.Outlined.CleaningServices, null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (tempCacheBytes > 0L) {
+                                "Clear Temp Cache (${FormatUtils.formatBytes(tempCacheBytes)})"
+                            } else {
+                                "Clear Temp Cache (Clean)"
+                            },
+                            color = palette.primary
+                        )
                     }
                 }
             }

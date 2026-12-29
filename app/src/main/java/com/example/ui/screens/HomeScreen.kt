@@ -147,6 +147,9 @@ fun HomeScreen(
         downloads.filter {
             it.download.downloadStatus == DownloadStatus.DOWNLOADING ||
                 it.download.downloadStatus == DownloadStatus.PROBING ||
+                it.download.downloadStatus == DownloadStatus.MERGING ||
+                it.download.downloadStatus == DownloadStatus.SCANNING ||
+                it.download.downloadStatus == DownloadStatus.EXPORTING ||
                 it.download.downloadStatus == DownloadStatus.QUEUED
         }
     }

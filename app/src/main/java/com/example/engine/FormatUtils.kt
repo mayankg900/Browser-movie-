@@ -53,32 +53,115 @@ object FormatUtils {
         }.getOrDefault(url)
     }
 
+    private val directDownloadExtensions = setOf(
+        "mkv", "mp4", "webm", "mov", "avi", "m4v", "wmv", "3gp", "flv", "ts", "m2ts",
+        "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus",
+        "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso", "img",
+        "apk", "xapk", "apks", "apkm", "pdf", "epub", "cbz", "cbr",
+        "bin", "exe", "msi", "dmg", "deb", "rpm",
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx", "srt", "ass", "vtt"
+    )
+
+    fun isPresignedUrl(url: String): Boolean {
+        val rawQuery = url.substringAfter('?', "").substringBefore('#')
+        if (rawQuery.isBlank()) return false
+        val lower = rawQuery.lowercase(Locale.US)
+        return lower.contains("x-amz-signature=") ||
+            lower.contains("x-amz-algorithm=") ||
+            lower.contains("x-amz-credential=") ||
+            lower.contains("x-goog-signature=")
+    }
+
+    fun isDirectDownloadUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (!isSafeHttpUrl(trimmed)) return false
+        val lower = trimmed.lowercase(Locale.US)
+        if (isPresignedUrl(trimmed)) return true
+        val decodedQuery = runCatching {
+            val rawQ = trimmed.substringAfter('?', "").substringBefore('#')
+            URLDecoder.decode(rawQ.replace("+", "%2B"), "UTF-8").lowercase(Locale.US)
+        }.getOrDefault(lower.substringAfter('?', ""))
+        if (decodedQuery.contains("response-content-disposition=attachment") ||
+            lower.contains("response-content-disposition=attachment") ||
+            lower.contains("content-disposition=attachment")
+        ) {
+            return true
+        }
+        val path = trimmed.substringBefore('?').substringBefore('#')
+        val lastSeg = path.substringAfterLast('/', "")
+        val ext = lastSeg.substringAfterLast('.', "").lowercase(Locale.US)
+        return ext.isNotBlank() && ext != lastSeg.lowercase(Locale.US) && ext in directDownloadExtensions
+    }
+
+    fun extractQueryParamRaw(url: String, paramName: String): String? {
+        val rawQuery = url.substringAfter('?', "").substringBefore('#')
+        if (rawQuery.isBlank()) return null
+        for (pair in rawQuery.split('&')) {
+            val idx = pair.indexOf('=')
+            if (idx <= 0) continue
+            val key = pair.substring(0, idx)
+            if (key.equals(paramName, ignoreCase = true)) {
+                val rawVal = pair.substring(idx + 1)
+                return runCatching {
+                    URLDecoder.decode(rawVal.replace("+", "%2B"), "UTF-8")
+                }.getOrDefault(rawVal)
+            }
+        }
+        return null
+    }
+
+    private fun parseContentDispositionFileName(contentDisposition: String?): String? {
+        if (contentDisposition.isNullOrBlank()) return null
+        val decodedHeader = if (contentDisposition.contains("%3D", ignoreCase = true) ||
+            contentDisposition.contains("%22", ignoreCase = true) ||
+            contentDisposition.contains("%3B", ignoreCase = true)
+        ) {
+            runCatching {
+                URLDecoder.decode(contentDisposition.replace("+", "%2B"), "UTF-8")
+            }.getOrDefault(contentDisposition)
+        } else {
+            contentDisposition
+        }
+
+        val utf8Match = Regex("filename\\*\\s*=\\s*(?:UTF-8|utf-8)''([^;\\r\\n]+)")
+            .find(decodedHeader)
+        if (utf8Match != null) {
+            val raw = utf8Match.groupValues[1].trim().trim('"')
+            val decoded = runCatching {
+                URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8")
+            }.getOrDefault(raw)
+            if (decoded.isNotBlank()) return sanitizeFileName(decoded)
+        }
+        val quotedMatch = Regex("filename\\s*=\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+            .find(decodedHeader)
+        if (quotedMatch != null) {
+            val raw = quotedMatch.groupValues[1].trim()
+            if (raw.isNotBlank()) return sanitizeFileName(raw)
+        }
+        val unquotedMatch = Regex("filename\\s*=\\s*([^;\\r\\n]+)", RegexOption.IGNORE_CASE)
+            .find(decodedHeader)
+        if (unquotedMatch != null) {
+            val raw = unquotedMatch.groupValues[1].trim().trim('"')
+            if (raw.isNotBlank()) return sanitizeFileName(raw)
+        }
+        return null
+    }
+
     fun extractFileName(
         url: String,
         contentDisposition: String? = null,
         mimeType: String? = null
     ): String {
-        if (!contentDisposition.isNullOrBlank()) {
-            val utf8Match = Regex("filename\\*\\s*=\\s*UTF-8''([^;\\r\\n]+)", RegexOption.IGNORE_CASE)
-                .find(contentDisposition)
-            if (utf8Match != null) {
-                val decoded = runCatching {
-                    URLDecoder.decode(utf8Match.groupValues[1].trim().trim('"'), "UTF-8")
-                }.getOrNull()
-                if (!decoded.isNullOrBlank()) return sanitizeFileName(decoded)
-            }
-            val normalMatch = Regex("filename\\s*=\\s*\"?([^\";\\r\\n]+)\"?", RegexOption.IGNORE_CASE)
-                .find(contentDisposition)
-            if (normalMatch != null) {
-                val raw = normalMatch.groupValues[1].trim().trim('"')
-                if (raw.isNotBlank()) return sanitizeFileName(raw)
-            }
-        }
+        parseContentDispositionFileName(contentDisposition)?.let { return it }
+
+        val queryDisposition = extractQueryParamRaw(url, "response-content-disposition")
+            ?: extractQueryParamRaw(url, "content-disposition")
+        parseContentDispositionFileName(queryDisposition)?.let { return it }
 
         val lastSegment = runCatching {
-            val path = URI(url).path.orEmpty()
+            val path = url.substringAfter("://", url).substringAfter('/', "").substringBefore('?').substringBefore('#')
             val seg = path.substringAfterLast('/', "")
-            URLDecoder.decode(seg, "UTF-8")
+            URLDecoder.decode(seg.replace("+", "%2B"), "UTF-8")
         }.getOrDefault("")
 
         var name = sanitizeFileName(lastSegment)
@@ -88,7 +171,7 @@ object FormatUtils {
 
         if (!name.contains('.') && !mimeType.isNullOrBlank()) {
             val cleanMime = mimeType.substringBefore(';').trim()
-            val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(cleanMime)
+            val ext = runCatching { MimeTypeMap.getSingleton().getExtensionFromMimeType(cleanMime) }.getOrNull()
             if (!ext.isNullOrBlank()) {
                 name = "$name.$ext"
             }
@@ -98,25 +181,59 @@ object FormatUtils {
 
     fun sanitizeFileName(raw: String): String {
         return raw.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            .replace("\u202E", "")
             .trim()
             .trimStart('.')
             .take(160)
     }
 
+    fun deduplicateFileName(desiredName: String, existingNames: Set<String>): String {
+        val cleanDesired = sanitizeFileName(desiredName).ifBlank { "aerodl_${System.currentTimeMillis()}" }
+        val lowerExisting = existingNames.mapTo(HashSet()) { it.lowercase(Locale.US) }
+        if (cleanDesired.lowercase(Locale.US) !in lowerExisting) return cleanDesired
+
+        val dotIdx = cleanDesired.lastIndexOf('.')
+        val base = if (dotIdx > 0) cleanDesired.substring(0, dotIdx) else cleanDesired
+        val ext = if (dotIdx > 0) cleanDesired.substring(dotIdx) else ""
+        var counter = 1
+        while (counter < 9999) {
+            val candidate = "$base ($counter)$ext"
+            if (candidate.lowercase(Locale.US) !in lowerExisting) return candidate
+            counter++
+        }
+        return "${base}_${System.currentTimeMillis()}$ext"
+    }
+
     fun inferMimeType(fileName: String, fallback: String? = null): String {
         val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
         if (ext.isNotBlank()) {
-            val fromMap = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-            if (!fromMap.isNullOrBlank()) return fromMap
             when (ext) {
                 "mkv" -> return "video/x-matroska"
+                "mp4", "m4v" -> return "video/mp4"
+                "webm" -> return "video/webm"
+                "mov" -> return "video/quicktime"
+                "avi" -> return "video/x-msvideo"
                 "m3u8" -> return "application/vnd.apple.mpegurl"
-                "ts" -> return "video/mp2t"
+                "mpd" -> return "application/dash+xml"
+                "ts", "m2ts" -> return "video/mp2t"
+                "zip" -> return "application/zip"
                 "7z" -> return "application/x-7z-compressed"
                 "rar" -> return "application/vnd.rar"
-                "apk" -> return "application/vnd.android.package-archive"
+                "tar" -> return "application/x-tar"
+                "gz" -> return "application/gzip"
+                "iso" -> return "application/x-iso9660-image"
+                "pdf" -> return "application/pdf"
+                "epub" -> return "application/epub+zip"
+                "apk", "xapk", "apks", "apkm" -> return "application/vnd.android.package-archive"
+                "mp3" -> return "audio/mpeg"
+                "m4a" -> return "audio/mp4"
                 "flac" -> return "audio/flac"
+                "opus" -> return "audio/opus"
+                "ogg" -> return "audio/ogg"
+                "wav" -> return "audio/wav"
             }
+            val fromMap = runCatching { MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) }.getOrNull()
+            if (!fromMap.isNullOrBlank()) return fromMap
         }
         val cleanFallback = fallback?.substringBefore(';')?.trim()
         return if (!cleanFallback.isNullOrBlank() && cleanFallback != "text/html") {
@@ -129,6 +246,7 @@ object FormatUtils {
     fun normalizeInputToUrl(input: String, searchPrefix: String): String {
         val trimmed = input.trim()
         if (trimmed.isBlank()) return ""
+        // Preserve raw presigned S3/R2 or full HTTP(S) URLs completely untouched
         if (trimmed.startsWith("http://", ignoreCase = true) ||
             trimmed.startsWith("https://", ignoreCase = true)
         ) {

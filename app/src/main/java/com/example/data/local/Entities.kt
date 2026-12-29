@@ -23,6 +23,7 @@ data class DownloadEntity(
     val threadCount: Int = 8,
     val supportsRanges: Boolean = false,
     val referer: String = "",
+    val origin: String = "",
     val cookies: String = "",
     val userAgent: String = "",
     val speedBytesPerSec: Long = 0L,
@@ -35,7 +36,13 @@ data class DownloadEntity(
     val securityScore: Int = -1,
     val securitySummary: String = "",
     val sha256Hash: String = "",
-    val securityFindings: String = ""
+    val securityFindings: String = "",
+    val storageMode: String = "",
+    val customTreeUri: String = "",
+    val phaseMessage: String = "",
+    val phaseProgress: Int = -1,
+    val isQuarantined: Boolean = false,
+    val isSampledHash: Boolean = false
 ) {
     val downloadStatus: DownloadStatus
         get() = runCatching { DownloadStatus.valueOf(status) }.getOrDefault(DownloadStatus.QUEUED)

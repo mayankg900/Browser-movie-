@@ -58,9 +58,13 @@ import com.example.ui.theme.TextSecondary
 fun NewDownloadSheet(
     initialRequest: PendingDownloadRequest?,
     defaultThreads: Int,
+    defaultStorageMode: com.example.data.model.StorageMode = com.example.data.model.StorageMode.INTERNAL_DOWNLOADS,
+    defaultCustomTreeUri: String = "",
+    onPickCustomFolder: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onStartDownload: (request: PendingDownloadRequest, threads: Int) -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboardManager.current
 
@@ -75,6 +79,19 @@ fun NewDownloadSheet(
         )
     }
     var threadCount by remember(defaultThreads) { mutableIntStateOf(defaultThreads.coerceIn(1, 16)) }
+    val volumes = remember(defaultCustomTreeUri) {
+        com.example.engine.StorageManager.detectVolumes(context, defaultCustomTreeUri)
+    }
+    var selectedMode by remember(defaultStorageMode, initialRequest) {
+        mutableStateOf(
+            if (!initialRequest?.storageMode.isNullOrBlank()) {
+                com.example.data.model.StorageMode.fromName(initialRequest?.storageMode)
+            } else {
+                defaultStorageMode
+            }
+        )
+    }
+    val selectedVol = volumes.firstOrNull { it.mode == selectedMode }
     val isUrlValid = FormatUtils.isSafeHttpUrl(url.trim())
 
     ModalBottomSheet(
@@ -191,7 +208,78 @@ fun NewDownloadSheet(
                 )
             }
 
-            Spacer(Modifier.height(18.dp))
+            if (FormatUtils.isPresignedUrl(url.trim())) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Signed S3/R2 URL detected — query signature preserved verbatim",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = com.example.ui.theme.EmeraldSuccess
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Compact per-download Save To destination selector
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Save To",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                selectedVol?.takeIf { it.freeBytes >= 0L }?.let { vol ->
+                    Text(
+                        text = "${FormatUtils.formatBytes(vol.freeBytes)} free",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (vol.isLowSpace) com.example.ui.theme.CoralError else TextSecondary
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                volumes.forEach { vol ->
+                    val selected = selectedMode == vol.mode
+                    val shortLabel = when (vol.mode) {
+                        com.example.data.model.StorageMode.INTERNAL_DOWNLOADS -> "Internal"
+                        com.example.data.model.StorageMode.SD_CARD -> "SD Card"
+                        com.example.data.model.StorageMode.CUSTOM_SAF -> "Custom"
+                    }
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            if (vol.mode == com.example.data.model.StorageMode.CUSTOM_SAF && !vol.isAvailable && onPickCustomFolder != null) {
+                                onPickCustomFolder()
+                            } else {
+                                selectedMode = vol.mode
+                            }
+                        },
+                        enabled = vol.mode == com.example.data.model.StorageMode.CUSTOM_SAF || vol.isAvailable,
+                        label = {
+                            Text(
+                                text = shortLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = CyanPrimary.copy(alpha = 0.20f),
+                            selectedLabelColor = CyanPrimary,
+                            containerColor = ObsidianElevated,
+                            labelColor = TextSecondary
+                        ),
+                        border = BorderStroke(1.dp, if (selected) CyanPrimary else GlassBorderTop),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -260,7 +348,11 @@ fun NewDownloadSheet(
                         referer = initialRequest?.referer.orEmpty(),
                         origin = initialRequest?.origin.orEmpty(),
                         cookies = initialRequest?.cookies.orEmpty(),
-                        userAgent = initialRequest?.userAgent.orEmpty()
+                        userAgent = initialRequest?.userAgent.orEmpty(),
+                        storageMode = selectedMode.name,
+                        customTreeUri = if (selectedMode == com.example.data.model.StorageMode.CUSTOM_SAF) {
+                            defaultCustomTreeUri
+                        } else ""
                     )
                     onStartDownload(req, threadCount)
                 },

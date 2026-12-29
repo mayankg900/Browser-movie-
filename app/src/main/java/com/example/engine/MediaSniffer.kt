@@ -86,8 +86,14 @@ object MediaSniffer {
             .substringBefore('?')
             .substringBefore('&')
 
+        val dispositionName = if (lower.contains("response-content-disposition=") || FormatUtils.isPresignedUrl(url)) {
+            FormatUtils.extractFileName(url)
+        } else null
+        val dispExt = dispositionName?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
+
         val matchedExt = when {
             ext in allExtensions -> ext
+            dispExt in allExtensions -> dispExt
             lower.contains(".mp4?") || lower.contains(".mp4&") -> "mp4"
             lower.contains(".mkv?") || lower.contains(".mkv&") -> "mkv"
             lower.contains(".webm?") || lower.contains(".webm&") -> "webm"
@@ -98,18 +104,9 @@ object MediaSniffer {
             else -> return null
         }
 
-        val mime = when {
-            matchedExt == "m3u8" -> "application/vnd.apple.mpegurl"
-            matchedExt == "mpd" -> "application/dash+xml"
-            matchedExt == "mkv" -> "video/x-matroska"
-            matchedExt in videoExtensions -> "video/$matchedExt"
-            matchedExt in audioExtensions -> "audio/$matchedExt"
-            matchedExt == "pdf" -> "application/pdf"
-            matchedExt == "apk" -> "application/vnd.android.package-archive"
-            else -> "application/octet-stream"
-        }
+        val mime = FormatUtils.inferMimeType("file.$matchedExt")
 
-        val fileName = FormatUtils.extractFileName(url, mimeType = mime).let {
+        val fileName = (dispositionName ?: FormatUtils.extractFileName(url, mimeType = mime)).let {
             if (it.contains('.')) it else "$it.$matchedExt"
         }
 

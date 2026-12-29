@@ -30,9 +30,13 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.GppBad
+import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -75,19 +79,24 @@ fun DownloadCard(
     onShare: () -> Unit,
     onDelete: () -> Unit,
     onPlayInCinema: (() -> Unit)? = null,
+    onQuarantine: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = AeroTheme.palette
     val context = LocalContext.current
     val entity = item.download
     val status = entity.downloadStatus
-    val isActive = status == DownloadStatus.DOWNLOADING || status == DownloadStatus.PROBING
+    val isPostPhase = status == DownloadStatus.MERGING ||
+        status == DownloadStatus.SCANNING ||
+        status == DownloadStatus.EXPORTING
+    val isActive = status == DownloadStatus.DOWNLOADING || status == DownloadStatus.PROBING || isPostPhase
     val isCompleted = status == DownloadStatus.COMPLETED
     val isFailed = status == DownloadStatus.FAILED
+    val isBlockedThreat = entity.isQuarantined || entity.securityVerdict == SecurityVerdict.DANGEROUS
     val isVideo = CinemaLibraryStore.isPlayableVideoFileName(entity.fileName, entity.mimeType)
     val isHls = HlsStreamDownloader.isHlsUrl(entity.url, entity.mimeType)
 
-    val thumbSource = if (isCompleted && isVideo) {
+    val thumbSource = if (isCompleted && isVideo && !isBlockedThreat) {
         entity.mediaStoreUri.ifBlank { entity.savePath }
     } else ""
 
@@ -106,12 +115,15 @@ fun DownloadCard(
         }
     }
 
-    val accent = when (status) {
-        DownloadStatus.DOWNLOADING, DownloadStatus.PROBING -> palette.primary
-        DownloadStatus.COMPLETED -> palette.success
-        DownloadStatus.PAUSED -> palette.warning
-        DownloadStatus.QUEUED -> palette.secondary
-        DownloadStatus.FAILED -> palette.error
+    val accent = when {
+        isBlockedThreat -> palette.error
+        status == DownloadStatus.DOWNLOADING || status == DownloadStatus.PROBING ||
+            status == DownloadStatus.MERGING || status == DownloadStatus.SCANNING ||
+            status == DownloadStatus.EXPORTING -> palette.primary
+        status == DownloadStatus.COMPLETED -> palette.success
+        status == DownloadStatus.PAUSED -> palette.warning
+        status == DownloadStatus.QUEUED -> palette.secondary
+        else -> palette.error
     }
 
     val fileIcon = resolveFileIcon(entity.mimeType, entity.fileName)
@@ -120,12 +132,12 @@ fun DownloadCard(
         FormatUtils.fileExtension(entity.fileName).isNotBlank() -> FormatUtils.fileExtension(entity.fileName)
         else -> "FILE"
     }
-    val percentText = if (entity.totalBytes > 0L) {
-        "${(entity.progressFraction * 100f).toInt()}%"
-    } else if (isCompleted) {
-        "100%"
-    } else {
-        "..."
+    val percentText = when {
+        isPostPhase && entity.phaseProgress >= 0 -> "${entity.phaseProgress}%"
+        isPostPhase -> "•••"
+        entity.totalBytes > 0L -> "${(entity.progressFraction * 100f).toInt()}%"
+        isCompleted -> "100%"
+        else -> "..."
     }
 
     val sizeLine = buildString {
@@ -136,7 +148,7 @@ fun DownloadCard(
         }
     }
 
-    val eta = if (isActive && entity.totalBytes > 0L) {
+    val eta = if ((status == DownloadStatus.DOWNLOADING) && entity.totalBytes > 0L) {
         FormatUtils.formatEta(entity.totalBytes - entity.downloadedBytes, entity.speedBytesPerSec)
     } else {
         "--"
@@ -146,7 +158,11 @@ fun DownloadCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("download_item_card_${entity.id}"),
-        accentBorderColor = if (isActive) palette.primary else null,
+        accentBorderColor = when {
+            isBlockedThreat -> palette.error
+            isActive -> palette.primary
+            else -> null
+        },
         onClick = onCardClick
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -154,7 +170,6 @@ fun DownloadCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Async cached video thumbnail or file icon box
                 Box(
                     modifier = Modifier
                         .size(width = if (thumbBitmap != null) 66.dp else 44.dp, height = 44.dp)
@@ -184,7 +199,7 @@ fun DownloadCard(
                         }
                     } else {
                         Icon(
-                            imageVector = fileIcon,
+                            imageVector = if (isBlockedThreat) Icons.Rounded.GppBad else fileIcon,
                             contentDescription = null,
                             tint = accent,
                             modifier = Modifier.size(22.dp)
@@ -209,7 +224,7 @@ fun DownloadCard(
                         if (resolutionPill.isNotBlank()) {
                             PillTag(label = resolutionPill, color = palette.secondary)
                         }
-                        if (entity.threadCount > 1 && entity.supportsRanges) {
+                        if (entity.threadCount > 1 && entity.supportsRanges && !isBlockedThreat) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
                                     imageVector = Icons.Rounded.Bolt,
@@ -224,26 +239,32 @@ fun DownloadCard(
                                 )
                             }
                         }
-                        if (isCompleted && entity.securityVerdict != SecurityVerdict.UNSCANNED) {
-                            val secColor = when (entity.securityVerdict) {
-                                SecurityVerdict.CLEAN -> palette.success
-                                SecurityVerdict.CAUTION -> palette.warning
-                                SecurityVerdict.DANGEROUS -> palette.error
+                        if (status == DownloadStatus.SCANNING || (isCompleted && entity.securityVerdict != SecurityVerdict.UNSCANNED)) {
+                            val secColor = when {
+                                entity.isQuarantined -> palette.error
+                                status == DownloadStatus.SCANNING -> palette.primary
+                                entity.securityVerdict == SecurityVerdict.CLEAN -> palette.success
+                                entity.securityVerdict == SecurityVerdict.CAUTION -> palette.warning
+                                entity.securityVerdict == SecurityVerdict.DANGEROUS -> palette.error
                                 else -> palette.primary
                             }
-                            val secLabel = when (entity.securityVerdict) {
-                                SecurityVerdict.CLEAN -> "Verified Safe"
-                                SecurityVerdict.CAUTION -> "Caution"
-                                SecurityVerdict.DANGEROUS -> "Risk"
-                                SecurityVerdict.SCANNING -> "Scanning"
+                            val secLabel = when {
+                                entity.isQuarantined -> "Quarantined"
+                                status == DownloadStatus.SCANNING -> "Scanning…"
+                                entity.securityVerdict == SecurityVerdict.CLEAN -> "Verified Clean"
+                                entity.securityVerdict == SecurityVerdict.CAUTION -> "Caution"
+                                entity.securityVerdict == SecurityVerdict.DANGEROUS -> "Blocked"
+                                entity.securityVerdict == SecurityVerdict.SCANNING -> "Scanning…"
                                 else -> ""
                             }
+                            val secIcon = when {
+                                entity.isQuarantined || entity.securityVerdict == SecurityVerdict.DANGEROUS -> Icons.Rounded.GppBad
+                                entity.securityVerdict == SecurityVerdict.CAUTION -> Icons.Rounded.GppMaybe
+                                entity.securityVerdict == SecurityVerdict.CLEAN -> Icons.Rounded.VerifiedUser
+                                else -> Icons.Rounded.Shield
+                            }
                             if (secLabel.isNotBlank()) {
-                                PillTag(
-                                    label = secLabel,
-                                    color = secColor,
-                                    leadingIcon = if (entity.securityVerdict == SecurityVerdict.CLEAN) Icons.Rounded.VerifiedUser else null
-                                )
+                                PillTag(label = secLabel, color = secColor, leadingIcon = secIcon)
                             }
                         }
                     }
@@ -260,7 +281,10 @@ fun DownloadCard(
 
             SegmentMapBar(
                 segments = item.segments,
-                overallProgress = entity.progressFraction,
+                overallProgress = when {
+                    isPostPhase && entity.phaseProgress >= 0 -> (entity.phaseProgress / 100f).coerceIn(0f, 1f)
+                    else -> entity.progressFraction
+                },
                 isCompleted = isCompleted,
                 height = 7.dp
             )
@@ -276,7 +300,7 @@ fun DownloadCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        if (isCompleted) {
+                        if (isCompleted && !isBlockedThreat) {
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
                                 contentDescription = null,
@@ -287,6 +311,24 @@ fun DownloadCard(
                                 text = "Completed • $sizeLine",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.success,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else if (isCompleted && isBlockedThreat) {
+                            Icon(
+                                imageVector = Icons.Rounded.GppBad,
+                                contentDescription = null,
+                                tint = palette.error,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (entity.isQuarantined) {
+                                    "Quarantined • Access blocked"
+                                } else {
+                                    "Blocked by Checkpost • Review or delete"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.error,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -308,6 +350,9 @@ fun DownloadCard(
                             Text(
                                 text = when (status) {
                                     DownloadStatus.PROBING -> if (isHls) "Parsing HLS..." else "Probing server..."
+                                    DownloadStatus.MERGING -> entity.phaseMessage.ifBlank { "Joining segments…" }
+                                    DownloadStatus.SCANNING -> entity.phaseMessage.ifBlank { "Checkpost scanning…" }
+                                    DownloadStatus.EXPORTING -> entity.phaseMessage.ifBlank { "Exporting file…" }
                                     DownloadStatus.QUEUED -> "Queued • $sizeLine"
                                     DownloadStatus.PAUSED -> "Paused • $sizeLine"
                                     else -> "${FormatUtils.formatSpeed(entity.speedBytesPerSec)} • ETA $eta"
@@ -320,8 +365,13 @@ fun DownloadCard(
                         }
                     }
                     if (isActive) {
+                        val sub = if (isPostPhase && entity.speedBytesPerSec > 0L) {
+                            "${FormatUtils.formatSpeed(entity.speedBytesPerSec)} • $sizeLine"
+                        } else {
+                            sizeLine
+                        }
                         Text(
-                            text = sizeLine,
+                            text = sub,
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.textMuted
                         )
@@ -330,6 +380,21 @@ fun DownloadCard(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     when {
+                        isCompleted && isBlockedThreat -> {
+                            if (!entity.isQuarantined && onQuarantine != null) {
+                                IconButton(
+                                    onClick = onQuarantine,
+                                    modifier = Modifier.testTag("quarantine_download_${entity.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GppBad,
+                                        contentDescription = "Quarantine file",
+                                        tint = palette.warning,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                            }
+                        }
                         isCompleted && isVideo && onPlayInCinema != null -> {
                             IconButton(
                                 onClick = onPlayInCinema,
@@ -343,12 +408,12 @@ fun DownloadCard(
                                 )
                             }
                             IconButton(
-                                onClick = onShare,
-                                modifier = Modifier.testTag("share_download_${entity.id}")
+                                onClick = onOpen,
+                                modifier = Modifier.testTag("open_download_${entity.id}")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.Share,
-                                    contentDescription = "Share file",
+                                    imageVector = Icons.Rounded.OpenInNew,
+                                    contentDescription = "Open with",
                                     tint = palette.textSecondary,
                                     modifier = Modifier.size(19.dp)
                                 )
@@ -375,6 +440,20 @@ fun DownloadCard(
                                     contentDescription = "Share file",
                                     tint = palette.textSecondary,
                                     modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                        isPostPhase -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("phase_spinner_${entity.id}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    color = palette.primary,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }

@@ -7,6 +7,9 @@ enum class DownloadStatus {
     QUEUED,
     PROBING,
     DOWNLOADING,
+    MERGING,
+    SCANNING,
+    EXPORTING,
     PAUSED,
     COMPLETED,
     FAILED
@@ -17,6 +20,17 @@ enum class SegmentStatus {
     ACTIVE,
     DONE,
     ERROR
+}
+
+enum class StorageMode(val label: String, val description: String) {
+    INTERNAL_DOWNLOADS("Internal Storage", "App folder & Downloads/AeroDL"),
+    SD_CARD("SD Card", "Removable external card"),
+    CUSTOM_SAF("Custom Folder", "User-selected SAF folder");
+
+    companion object {
+        fun fromName(raw: String?): StorageMode =
+            runCatching { valueOf(raw.orEmpty()) }.getOrDefault(INTERNAL_DOWNLOADS)
+    }
 }
 
 enum class BoostProfile(
@@ -104,12 +118,15 @@ data class AppSettings(
     val antiOverlayEnabled: Boolean = true,
     val redirectGuardMode: RedirectGuardMode = RedirectGuardMode.SMART,
     val trustedHosts: Set<String> = emptySet(),
+    val pausedShieldHosts: Set<String> = emptySet(),
     val autoSniffEnabled: Boolean = true,
     val wifiOnly: Boolean = false,
     val desktopModeDefault: Boolean = false,
     val speedLimitKbPerSec: Int = 0,
     val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
     val autoExportToDownloads: Boolean = true,
+    val storageMode: StorageMode = StorageMode.INTERNAL_DOWNLOADS,
+    val customTreeUri: String = "",
     val githubRepo: String = "mayankg900/Browser-movie-",
     val autoCheckUpdates: Boolean = true
 )
@@ -122,7 +139,9 @@ data class PendingDownloadRequest(
     val referer: String = "",
     val origin: String = "",
     val cookies: String = "",
-    val userAgent: String = ""
+    val userAgent: String = "",
+    val storageMode: String = "",
+    val customTreeUri: String = ""
 )
 
 object PresetSites {

@@ -62,6 +62,16 @@
     public static ** valueOf(java.lang.String);
 }
 
-# HLS Downloader & FileSecurityScanner data models
+# HLS Downloader, Storage, & FileSecurityScanner Checkpost
 -keep class com.example.engine.HlsQualityVariant { *; }
 -keep class com.example.engine.SecurityVerdict { *; }
+-keep class com.example.engine.SecurityScanResult { *; }
+-keep class com.example.engine.SecurityScanService { *; }
+-keepclassmembers enum com.example.data.model.StorageMode {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keepclassmembers enum com.example.data.model.DownloadStatus {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}

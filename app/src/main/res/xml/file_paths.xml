@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <external-files-path name="downloads_ext" path="Download/" />
     <files-path name="downloads_int" path="downloads/" />
+    <files-path name="files_root" path="." />
     <cache-path name="cache" path="." />
+    <external-files-path name="downloads_ext" path="Download/" />
+    <external-files-path name="ext_files_root" path="." />
+    <external-path name="external_downloads" path="Download/" />
 </paths>

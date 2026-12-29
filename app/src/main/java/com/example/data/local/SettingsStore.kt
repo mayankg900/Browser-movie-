@@ -35,12 +35,15 @@ class SettingsStore(private val context: Context) {
         val ANTI_OVERLAY = booleanPreferencesKey("anti_overlay")
         val REDIRECT_MODE = stringPreferencesKey("redirect_mode")
         val TRUSTED_HOSTS = stringSetPreferencesKey("trusted_hosts")
+        val PAUSED_SHIELD_HOSTS = stringSetPreferencesKey("paused_shield_hosts")
         val AUTO_SNIFF = booleanPreferencesKey("auto_sniff")
         val WIFI_ONLY = booleanPreferencesKey("wifi_only")
         val DESKTOP_MODE = booleanPreferencesKey("desktop_mode")
         val SPEED_LIMIT_KB = intPreferencesKey("speed_limit_kb")
         val SEARCH_ENGINE = stringPreferencesKey("search_engine")
         val AUTO_EXPORT = booleanPreferencesKey("auto_export")
+        val STORAGE_MODE = stringPreferencesKey("storage_mode")
+        val CUSTOM_TREE_URI = stringPreferencesKey("custom_tree_uri")
         val GITHUB_REPO = stringPreferencesKey("github_repo")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
     }
@@ -57,6 +60,7 @@ class SettingsStore(private val context: Context) {
         val redirectMode = runCatching {
             RedirectGuardMode.valueOf(prefs[Keys.REDIRECT_MODE] ?: RedirectGuardMode.SMART.name)
         }.getOrDefault(RedirectGuardMode.SMART)
+        val storageMode = com.example.data.model.StorageMode.fromName(prefs[Keys.STORAGE_MODE])
 
         AppSettings(
             appTheme = themeId,
@@ -72,12 +76,15 @@ class SettingsStore(private val context: Context) {
             antiOverlayEnabled = prefs[Keys.ANTI_OVERLAY] ?: true,
             redirectGuardMode = redirectMode,
             trustedHosts = prefs[Keys.TRUSTED_HOSTS] ?: emptySet(),
+            pausedShieldHosts = prefs[Keys.PAUSED_SHIELD_HOSTS] ?: emptySet(),
             autoSniffEnabled = prefs[Keys.AUTO_SNIFF] ?: true,
             wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
             desktopModeDefault = prefs[Keys.DESKTOP_MODE] ?: false,
             speedLimitKbPerSec = (prefs[Keys.SPEED_LIMIT_KB] ?: 0).coerceAtLeast(0),
             searchEngine = searchEngine,
             autoExportToDownloads = prefs[Keys.AUTO_EXPORT] ?: true,
+            storageMode = storageMode,
+            customTreeUri = prefs[Keys.CUSTOM_TREE_URI].orEmpty(),
             githubRepo = prefs[Keys.GITHUB_REPO]?.takeIf { it.isNotBlank() } ?: "mayankg900/Browser-movie-",
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
         )
@@ -152,6 +159,23 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun togglePausedShieldHost(hostOrUrl: String): Boolean {
+        val root = AdShield.extractRootDomain(hostOrUrl)
+        if (root.isBlank()) return false
+        var nowPaused = false
+        context.aeroDataStore.edit { prefs ->
+            val current = prefs[Keys.PAUSED_SHIELD_HOSTS] ?: emptySet()
+            if (root in current) {
+                prefs[Keys.PAUSED_SHIELD_HOSTS] = current - root
+                nowPaused = false
+            } else {
+                prefs[Keys.PAUSED_SHIELD_HOSTS] = current + root
+                nowPaused = true
+            }
+        }
+        return nowPaused
+    }
+
     suspend fun setAutoSniffEnabled(enabled: Boolean) {
         context.aeroDataStore.edit { it[Keys.AUTO_SNIFF] = enabled }
     }
@@ -174,6 +198,14 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setAutoExport(enabled: Boolean) {
         context.aeroDataStore.edit { it[Keys.AUTO_EXPORT] = enabled }
+    }
+
+    suspend fun setStorageMode(mode: com.example.data.model.StorageMode) {
+        context.aeroDataStore.edit { it[Keys.STORAGE_MODE] = mode.name }
+    }
+
+    suspend fun setCustomTreeUri(uri: String) {
+        context.aeroDataStore.edit { it[Keys.CUSTOM_TREE_URI] = uri.trim() }
     }
 
     suspend fun setGithubRepo(repo: String) {

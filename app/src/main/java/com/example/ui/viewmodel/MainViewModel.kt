@@ -84,6 +84,7 @@ class MainViewModel(
     val autoRecoveriesCount: StateFlow<Int> = downloadEngine.autoRecoveriesCount
     val speedHistory: StateFlow<List<Long>> = downloadEngine.speedHistory
     val engineNotice: StateFlow<String?> = downloadEngine.lastNotice
+    val tempCacheSizeBytes: StateFlow<Long> = downloadEngine.tempCacheSizeBytes
 
     private val _currentDestination = MutableStateFlow(AppDestination.HOME)
     val currentDestination: StateFlow<AppDestination> = _currentDestination.asStateFlow()
@@ -426,7 +427,10 @@ class MainViewModel(
     fun resumeDownload(id: Long) = downloadEngine.resume(id)
     fun pauseAllDownloads() = downloadEngine.pauseAll()
     fun deleteDownload(id: Long) = downloadEngine.delete(id, deleteLocalFile = true)
-    fun rescanDownload(id: Long) = downloadEngine.rescanFile(id)
+    fun rescanDownload(id: Long, fullHash: Boolean = false) = downloadEngine.rescanFile(id, fullHash)
+    fun quarantineDownload(id: Long) = downloadEngine.quarantineDownload(id)
+    fun refreshTempCacheSize() = downloadEngine.refreshTempCacheSize()
+    fun clearTempCache() = downloadEngine.clearTempCache()
     fun verifyOnVirusTotal(sha256: String) {
         _selectedDownloadId.value = null
         openUrlInBrowser(FileSecurityScanner.virusTotalLookupUrl(sha256), inNewTab = true)
@@ -558,6 +562,33 @@ class MainViewModel(
 
     fun setAntiOverlayEnabled(enabled: Boolean) {
         viewModelScope.launch { repository.setAntiOverlayEnabled(enabled) }
+    }
+
+    fun toggleSiteShieldPause(urlOrHost: String) {
+        val host = AdShield.extractRootDomain(urlOrHost)
+        if (host.isBlank()) return
+        viewModelScope.launch {
+            val pausedNow = repository.togglePausedShieldHost(host)
+            _preWarmMessage.value = if (pausedNow) {
+                "Shield paused on $host"
+            } else {
+                "Shield resumed on $host"
+            }
+        }
+    }
+
+    fun setStorageMode(mode: com.example.data.model.StorageMode) {
+        viewModelScope.launch { repository.setStorageMode(mode) }
+    }
+
+    fun setCustomTreeUri(uri: String) {
+        viewModelScope.launch {
+            repository.setCustomTreeUri(uri)
+            if (uri.isNotBlank()) {
+                repository.setStorageMode(com.example.data.model.StorageMode.CUSTOM_SAF)
+                _preWarmMessage.value = "Custom download folder selected"
+            }
+        }
     }
 
     fun setGithubRepo(repo: String) {

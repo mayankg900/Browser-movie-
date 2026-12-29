@@ -170,7 +170,7 @@ fun RedirectPermissionSheet(
                     Icon(Icons.Rounded.Block, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Stay Here",
+                        text = "Block",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                     )
                 }
@@ -185,7 +185,7 @@ fun RedirectPermissionSheet(
                 ) {
                     Icon(Icons.Rounded.CheckCircle, null, tint = CyanPrimary, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Allow Once", color = CyanPrimary)
+                    Text("Open Once", color = CyanPrimary)
                 }
             }
 
@@ -205,7 +205,7 @@ fun RedirectPermissionSheet(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "Always trust ${prompt.targetHost}",
+                    text = "Always Trust This Domain",
                     color = EmeraldSuccess,
                     style = MaterialTheme.typography.labelLarge
                 )

@@ -118,11 +118,26 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) {
-            val incomingUrl = intent.dataString ?: return
-            if (FormatUtils.isSafeHttpUrl(incomingUrl)) {
-                viewModel.openUrlInBrowser(incomingUrl, inNewTab = true)
+        if (intent == null) return
+        val incomingUrl = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.dataString
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.let { text ->
+                Regex("https?://\\S+", RegexOption.IGNORE_CASE).find(text)?.value
             }
+            else -> null
+        } ?: return
+
+        if (!FormatUtils.isSafeHttpUrl(incomingUrl)) return
+        if (FormatUtils.isDirectDownloadUrl(incomingUrl)) {
+            viewModel.openNewDownloadDialog(
+                com.example.data.model.PendingDownloadRequest(
+                    url = incomingUrl,
+                    suggestedFileName = FormatUtils.extractFileName(incomingUrl),
+                    mimeType = intent.type?.takeIf { it != "text/plain" }.orEmpty()
+                )
+            )
+        } else {
+            viewModel.openUrlInBrowser(incomingUrl, inNewTab = true)
         }
     }
 }
@@ -161,6 +176,7 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
     val speedBenchmark by viewModel.speedBenchmark.collectAsStateWithLifecycle()
     val engineNotice by viewModel.engineNotice.collectAsStateWithLifecycle()
     val preWarmMessage by viewModel.preWarmMessage.collectAsStateWithLifecycle()
+    val tempCacheBytes by viewModel.tempCacheSizeBytes.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var isBrowserFullscreen by remember { mutableStateOf(false) }
@@ -168,6 +184,18 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* Gracefully continue downloads regardless */ }
+
+    val customFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, flags)
+            }
+            viewModel.setCustomTreeUri(uri.toString())
+        }
+    }
 
     fun ensureNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -183,6 +211,10 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
 
     fun playDownloadInCinema(item: DownloadWithSegments) {
         val entity = item.download
+        if (entity.isQuarantined || entity.securityVerdict == com.example.engine.SecurityVerdict.DANGEROUS) {
+            viewModel.openDownloadedFile(entity) // Emits honest blocked notice
+            return
+        }
         val targetUri = when {
             entity.mediaStoreUri.isNotBlank() -> entity.mediaStoreUri
             entity.savePath.isNotBlank() -> Uri.fromFile(File(entity.savePath)).toString()
@@ -195,6 +227,7 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
             title = entity.fileName.substringBeforeLast('.'),
             sourceTag = "AeroDL",
             referer = entity.referer,
+            origin = entity.origin,
             cookies = entity.cookies,
             userAgent = entity.userAgent,
             resumeFromSaved = true
@@ -215,10 +248,19 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
         }
     }
 
+    LaunchedEffect(currentDestination) {
+        if (currentDestination == AppDestination.BOOST) {
+            viewModel.refreshTempCacheSize()
+        }
+    }
+
     val activeDownloadCount = remember(downloads) {
         downloads.count {
             it.download.downloadStatus == DownloadStatus.DOWNLOADING ||
                 it.download.downloadStatus == DownloadStatus.PROBING ||
+                it.download.downloadStatus == DownloadStatus.MERGING ||
+                it.download.downloadStatus == DownloadStatus.SCANNING ||
+                it.download.downloadStatus == DownloadStatus.EXPORTING ||
                 it.download.downloadStatus == DownloadStatus.QUEUED
         }
     }
@@ -301,12 +343,14 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
                         onConsumeAllowedOnceRedirect = viewModel::consumeAllowedOnceRedirect,
                         onSelectTab = viewModel::selectTab,
                         onAddTab = { viewModel.addNewTab() },
+                        onOpenInNewTab = { url -> viewModel.openUrlInBrowser(url, inNewTab = true) },
                         onCloseTab = viewModel::closeTab,
                         onOpenUrl = { url -> viewModel.openUrlInBrowser(url, inNewTab = false) },
                         onUpdateTabState = viewModel::updateTabState,
                         onRecordShieldEvent = viewModel::recordShieldEvent,
                         onRequestRedirectPermission = viewModel::requestRedirectPermission,
                         onOpenShieldSheet = { viewModel.setShowShieldSheet(true) },
+                        onToggleSiteShieldPause = viewModel::toggleSiteShieldPause,
                         onToggleTabDesktopMode = viewModel::toggleTabDesktopMode,
                         onToggleBookmark = viewModel::toggleBookmark,
                         onRecordHistory = viewModel::recordHistory,
@@ -341,6 +385,7 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
                         onPlayInCinema = { playDownloadInCinema(it) },
                         onShareFile = { viewModel.shareDownloadedFile(it.download) },
                         onDeleteDownload = viewModel::deleteDownload,
+                        onQuarantineDownload = viewModel::quarantineDownload,
                         contentPadding = innerPadding
                     )
 
@@ -380,6 +425,10 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
                         onDownloadUpdateApk = { update -> viewModel.downloadUpdateApk(update) },
                         onClearCompleted = viewModel::clearCompletedDownloads,
                         onClearHistory = viewModel::clearBrowserHistory,
+                        tempCacheBytes = tempCacheBytes,
+                        onSelectStorageMode = viewModel::setStorageMode,
+                        onPickCustomFolder = { customFolderLauncher.launch(null) },
+                        onClearTempCache = viewModel::clearTempCache,
                         contentPadding = PaddingValues(
                             top = innerPadding.calculateTopPadding(),
                             bottom = innerPadding.calculateBottomPadding()
@@ -394,6 +443,9 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
         NewDownloadSheet(
             initialRequest = pendingDownloadRequest,
             defaultThreads = settings.defaultThreads,
+            defaultStorageMode = settings.storageMode,
+            defaultCustomTreeUri = settings.customTreeUri,
+            onPickCustomFolder = { customFolderLauncher.launch(null) },
             onDismiss = viewModel::dismissNewDownloadDialog,
             onStartDownload = { req, threads ->
                 ensureNotificationPermission()
@@ -416,7 +468,10 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
             },
             onOpen = { viewModel.openDownloadedFile(selectedDownload.download) },
             onShare = { viewModel.shareDownloadedFile(selectedDownload.download) },
-            onRescan = { viewModel.rescanDownload(selectedDownload.download.id) },
+            onRescan = { viewModel.rescanDownload(selectedDownload.download.id, fullHash = false) },
+            onFullSha256 = { viewModel.rescanDownload(selectedDownload.download.id, fullHash = true) },
+            onQuarantine = { viewModel.quarantineDownload(selectedDownload.download.id) },
+            onDelete = { viewModel.deleteDownload(selectedDownload.download.id) },
             onVerifyVirusTotal = { sha -> viewModel.verifyOnVirusTotal(sha) },
             onPlayInCinema = { playDownloadInCinema(selectedDownload) }
         )
@@ -446,13 +501,26 @@ private fun AeroAppRoot(viewModel: MainViewModel) {
     }
 
     if (showShieldSheet) {
-        val activeTabBlocked = tabs.firstOrNull { it.id == activeTabId }?.blockedCount ?: 0
+        val activeTab = tabs.firstOrNull { it.id == activeTabId }
+        val activeTabBlocked = activeTab?.blockedCount ?: 0
+        val activeHost = com.example.engine.AdShield.extractRootDomain(activeTab?.url.orEmpty())
+        val isSiteShieldPaused = com.example.engine.AdShield.isHostPaused(
+            activeTab?.url.orEmpty(),
+            settings.pausedShieldHosts
+        )
         ShieldInspectorSheet(
             settings = settings,
+            activeHost = activeHost,
+            isSiteShieldPaused = isSiteShieldPaused,
             filterStats = filterStats,
             totalBlockedCount = activeTabBlocked,
             events = shieldEventsMap[activeTabId].orEmpty(),
             onDismiss = { viewModel.setShowShieldSheet(false) },
+            onToggleSiteShieldPause = {
+                if (activeTab != null && activeTab.url.isNotBlank()) {
+                    viewModel.toggleSiteShieldPause(activeTab.url)
+                }
+            },
             onToggleAdShield = viewModel::setAdShieldEnabled,
             onTogglePopupBlock = viewModel::setPopupBlockEnabled,
             onToggleRedirectBlock = viewModel::setRedirectBlockEnabled,

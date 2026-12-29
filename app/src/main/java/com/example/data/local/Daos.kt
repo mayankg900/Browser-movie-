@@ -21,7 +21,7 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads WHERE id = :id")
     suspend fun getById(id: Long): DownloadEntity?
 
-    @Query("SELECT * FROM downloads WHERE status IN ('DOWNLOADING', 'PROBING', 'QUEUED')")
+    @Query("SELECT * FROM downloads WHERE status IN ('DOWNLOADING', 'PROBING', 'QUEUED', 'MERGING', 'SCANNING', 'EXPORTING')")
     suspend fun getUnfinishedDownloads(): List<DownloadEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -31,9 +31,20 @@ interface DownloadDao {
     suspend fun updateDownload(entity: DownloadEntity)
 
     @Query(
-        "UPDATE downloads SET status = :status, speedBytesPerSec = :speed, errorMessage = :error WHERE id = :id"
+        "UPDATE downloads SET status = :status, speedBytesPerSec = :speed, errorMessage = :error, phaseMessage = '', phaseProgress = -1 WHERE id = :id"
     )
     suspend fun updateStatus(id: Long, status: String, speed: Long = 0L, error: String = "")
+
+    @Query(
+        "UPDATE downloads SET status = :status, speedBytesPerSec = :speed, phaseMessage = :phaseMessage, phaseProgress = :phaseProgress WHERE id = :id"
+    )
+    suspend fun updatePhase(
+        id: Long,
+        status: String,
+        phaseMessage: String,
+        phaseProgress: Int,
+        speed: Long = 0L
+    )
 
     @Query(
         "UPDATE downloads SET downloadedBytes = :downloaded, totalBytes = :total, speedBytesPerSec = :speed, peakSpeedBytesPerSec = MAX(peakSpeedBytesPerSec, :speed) WHERE id = :id"
@@ -55,12 +66,19 @@ interface DownloadDao {
     )
 
     @Query(
-        "UPDATE downloads SET status = 'COMPLETED', downloadedBytes = :finalBytes, totalBytes = :finalBytes, speedBytesPerSec = 0, mediaStoreUri = :mediaStoreUri, completedAt = :completedAt, errorMessage = '' WHERE id = :id"
+        "UPDATE downloads SET status = 'COMPLETED', downloadedBytes = :finalBytes, totalBytes = :finalBytes, speedBytesPerSec = 0, savePath = :savePath, fileName = :fileName, mediaStoreUri = :mediaStoreUri, completedAt = :completedAt, errorMessage = '', phaseMessage = '', phaseProgress = -1 WHERE id = :id"
     )
-    suspend fun markCompleted(id: Long, finalBytes: Long, mediaStoreUri: String, completedAt: Long)
+    suspend fun markCompleted(
+        id: Long,
+        finalBytes: Long,
+        mediaStoreUri: String,
+        savePath: String,
+        fileName: String,
+        completedAt: Long
+    )
 
     @Query(
-        "UPDATE downloads SET securityStatus = :status, securityScore = :score, securitySummary = :summary, sha256Hash = :sha256, securityFindings = :findings WHERE id = :id"
+        "UPDATE downloads SET securityStatus = :status, securityScore = :score, securitySummary = :summary, sha256Hash = :sha256, securityFindings = :findings, isSampledHash = :isSampledHash WHERE id = :id"
     )
     suspend fun updateSecurityScan(
         id: Long,
@@ -68,7 +86,19 @@ interface DownloadDao {
         score: Int,
         summary: String,
         sha256: String,
-        findings: String
+        findings: String,
+        isSampledHash: Boolean = false
+    )
+
+    @Query(
+        "UPDATE downloads SET isQuarantined = :quarantined, savePath = :savePath, mediaStoreUri = :mediaStoreUri, securitySummary = :summary WHERE id = :id"
+    )
+    suspend fun updateQuarantine(
+        id: Long,
+        quarantined: Boolean,
+        savePath: String,
+        mediaStoreUri: String,
+        summary: String
     )
 
     @Query("DELETE FROM downloads WHERE id = :id")

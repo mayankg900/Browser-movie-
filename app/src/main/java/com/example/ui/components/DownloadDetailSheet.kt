@@ -85,6 +85,9 @@ fun DownloadDetailSheet(
     onOpen: () -> Unit,
     onShare: () -> Unit,
     onRescan: () -> Unit,
+    onFullSha256: () -> Unit = {},
+    onQuarantine: () -> Unit = {},
+    onDelete: () -> Unit = {},
     onVerifyVirusTotal: (sha256: String) -> Unit,
     onPlayInCinema: (() -> Unit)? = null
 ) {
@@ -92,13 +95,17 @@ fun DownloadDetailSheet(
     val context = LocalContext.current
     val entity = item.download
     val status = entity.downloadStatus
+    val isPostPhase = status == DownloadStatus.MERGING ||
+        status == DownloadStatus.SCANNING ||
+        status == DownloadStatus.EXPORTING
+    val isBlockedThreat = entity.isQuarantined || entity.securityVerdict == SecurityVerdict.DANGEROUS
     val sortedSegments = item.segments.sortedBy { it.segmentIndex }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboardManager.current
     val isVideo = CinemaLibraryStore.isPlayableVideoFileName(entity.fileName, entity.mimeType)
     val isHls = HlsStreamDownloader.isHlsUrl(entity.url, entity.mimeType)
 
-    val thumbSource = if (status == DownloadStatus.COMPLETED && isVideo) {
+    val thumbSource = if (status == DownloadStatus.COMPLETED && isVideo && !isBlockedThreat) {
         entity.mediaStoreUri.ifBlank { entity.savePath }
     } else ""
     var thumbBitmap by remember(thumbSource) {
@@ -165,7 +172,7 @@ fun DownloadDetailSheet(
                             StatusPill(label = resolutionPill, accentColor = palette.secondary)
                         }
                         if (entity.securityVerdict == SecurityVerdict.CLEAN) {
-                            StatusPill(label = "Verified Safe", accentColor = palette.success, icon = Icons.Rounded.VerifiedUser)
+                            StatusPill(label = "Verified Clean", accentColor = palette.success, icon = Icons.Rounded.VerifiedUser)
                         }
                     }
                 }
@@ -195,8 +202,8 @@ fun DownloadDetailSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MetricTile(
-                    label = "LIVE SPEED",
-                    value = FormatUtils.formatSpeed(entity.speedBytesPerSec),
+                    label = if (isPostPhase) "PHASE" else "LIVE SPEED",
+                    value = if (isPostPhase) status.name else FormatUtils.formatSpeed(entity.speedBytesPerSec),
                     color = palette.primary,
                     modifier = Modifier.weight(1f)
                 )
@@ -214,20 +221,25 @@ fun DownloadDetailSheet(
                 )
             }
 
-            if (status == DownloadStatus.COMPLETED) {
+            if (status == DownloadStatus.COMPLETED || status == DownloadStatus.SCANNING) {
                 Spacer(Modifier.height(14.dp))
                 val verdict = entity.securityVerdict
-                val secColor = when (verdict) {
-                    SecurityVerdict.CLEAN -> palette.success
-                    SecurityVerdict.CAUTION -> palette.warning
-                    SecurityVerdict.DANGEROUS -> palette.error
+                val secColor = when {
+                    entity.isQuarantined -> palette.error
+                    verdict == SecurityVerdict.CLEAN -> palette.success
+                    verdict == SecurityVerdict.CAUTION -> palette.warning
+                    verdict == SecurityVerdict.DANGEROUS -> palette.error
                     else -> palette.primary
                 }
-                val secIcon = when (verdict) {
-                    SecurityVerdict.CLEAN -> Icons.Rounded.VerifiedUser
-                    SecurityVerdict.CAUTION -> Icons.Rounded.GppMaybe
-                    SecurityVerdict.DANGEROUS -> Icons.Rounded.GppBad
+                val secIcon = when {
+                    entity.isQuarantined || verdict == SecurityVerdict.DANGEROUS -> Icons.Rounded.GppBad
+                    verdict == SecurityVerdict.CAUTION -> Icons.Rounded.GppMaybe
                     else -> Icons.Rounded.VerifiedUser
+                }
+                val secTitle = when {
+                    entity.isQuarantined -> "Quarantined (Blocked)"
+                    entity.securityScore >= 0 -> "${verdict.label} (${entity.securityScore}/100)"
+                    else -> verdict.label
                 }
 
                 Surface(
@@ -245,16 +257,12 @@ fun DownloadDetailSheet(
                             Spacer(Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (entity.securityScore >= 0) {
-                                        "${verdict.label} (${entity.securityScore}/100)"
-                                    } else {
-                                        verdict.label
-                                    },
+                                    text = "Checkpost: $secTitle",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     color = secColor
                                 )
                                 Text(
-                                    text = entity.securitySummary.ifBlank { "Tap Re-Scan to run SHA-256 & header audit" },
+                                    text = entity.securitySummary.ifBlank { "On-device heuristic & integrity checkpost (:scanner)" },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = palette.textSecondary,
                                     maxLines = 2,
@@ -265,7 +273,7 @@ fun DownloadDetailSheet(
 
                         if (entity.findingsList.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
-                            entity.findingsList.take(3).forEach { finding ->
+                            entity.findingsList.take(4).forEach { finding ->
                                 Text(
                                     text = "• $finding",
                                     style = MaterialTheme.typography.labelSmall,
@@ -286,7 +294,7 @@ fun DownloadDetailSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "SHA-256: ${entity.sha256Hash.take(18)}…${entity.sha256Hash.takeLast(8)}",
+                                    text = "${if (entity.isSampledHash) "Sampled" else "Full"} SHA-256: ${entity.sha256Hash.take(14)}…${entity.sha256Hash.takeLast(8)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.textSecondary,
                                     modifier = Modifier.weight(1f)
@@ -303,24 +311,32 @@ fun DownloadDetailSheet(
                         Spacer(Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             TextButton(
                                 onClick = onRescan,
                                 modifier = Modifier.testTag("rescan_file_button")
                             ) {
-                                Icon(Icons.Outlined.Refresh, null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Outlined.Refresh, null, tint = palette.primary, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Re-Scan", color = palette.primary, style = MaterialTheme.typography.labelMedium)
                             }
-                            if (entity.sha256Hash.isNotBlank()) {
+                            if (entity.isSampledHash) {
+                                TextButton(
+                                    onClick = onFullSha256,
+                                    modifier = Modifier.testTag("full_sha256_button")
+                                ) {
+                                    Text("Full SHA-256", color = palette.warning, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            if (entity.sha256Hash.isNotBlank() && !entity.isSampledHash) {
                                 TextButton(
                                     onClick = { onVerifyVirusTotal(entity.sha256Hash) },
                                     modifier = Modifier.testTag("virustotal_check_button")
                                 ) {
                                     Icon(Icons.Rounded.OpenInNew, null, tint = palette.secondary, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("VirusTotal Check", color = palette.secondary, style = MaterialTheme.typography.labelMedium)
+                                    Text("VirusTotal", color = palette.secondary, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
@@ -332,7 +348,11 @@ fun DownloadDetailSheet(
 
             SegmentMapBar(
                 segments = sortedSegments,
-                overallProgress = entity.progressFraction,
+                overallProgress = if (isPostPhase && entity.phaseProgress >= 0) {
+                    (entity.phaseProgress / 100f).coerceIn(0f, 1f)
+                } else {
+                    entity.progressFraction
+                },
                 isCompleted = status == DownloadStatus.COMPLETED,
                 height = 10.dp
             )
@@ -405,7 +425,43 @@ fun DownloadDetailSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (status == DownloadStatus.COMPLETED && isVideo && onPlayInCinema != null) {
+                if (status == DownloadStatus.COMPLETED && isBlockedThreat) {
+                    if (!entity.isQuarantined) {
+                        Button(
+                            onClick = onQuarantine,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.warning,
+                                contentColor = palette.onAccent
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("detail_quarantine_button")
+                        ) {
+                            Icon(Icons.Rounded.GppBad, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Quarantine", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            onDelete()
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.error,
+                            contentColor = palette.onAccent
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("detail_delete_threat_button")
+                    ) {
+                        Text("Delete File", fontWeight = FontWeight.Bold)
+                    }
+                } else if (status == DownloadStatus.COMPLETED && isVideo && onPlayInCinema != null) {
                     Button(
                         onClick = onPlayInCinema,
                         shape = RoundedCornerShape(14.dp),
@@ -414,31 +470,32 @@ fun DownloadDetailSheet(
                             contentColor = palette.onAccent
                         ),
                         modifier = Modifier
-                            .weight(1.3f)
+                            .weight(1.2f)
                             .height(48.dp)
                             .testTag("detail_play_cinema_button")
                     ) {
                         Icon(Icons.Rounded.PlayCircle, null, modifier = Modifier.size(19.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Play in Cinema", fontWeight = FontWeight.Bold)
+                        Text("Play in Cinema", fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                     OutlinedButton(
-                        onClick = onShare,
+                        onClick = onOpen,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
-                            .weight(0.7f)
+                            .weight(0.8f)
                             .height(48.dp)
+                            .testTag("detail_open_with_button")
                     ) {
-                        Icon(Icons.Rounded.Share, null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Share")
+                        Text("Open", maxLines = 1)
                     }
                 } else if (status == DownloadStatus.COMPLETED) {
                     Button(
                         onClick = onOpen,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (entity.securityVerdict == SecurityVerdict.DANGEROUS) palette.error else palette.primary,
+                            containerColor = palette.primary,
                             contentColor = palette.onAccent
                         ),
                         modifier = Modifier
@@ -447,7 +504,7 @@ fun DownloadDetailSheet(
                     ) {
                         Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (entity.securityVerdict == SecurityVerdict.DANGEROUS) "Open Anyway" else "Open File")
+                        Text("Open File")
                     }
                     OutlinedButton(
                         onClick = onShare,
@@ -459,6 +516,23 @@ fun DownloadDetailSheet(
                         Icon(Icons.Rounded.Share, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Share")
+                    }
+                } else if (isPostPhase) {
+                    Button(
+                        onClick = {},
+                        enabled = false,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            color = palette.primary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(entity.phaseMessage.ifBlank { "Finalizing…" })
                     }
                 } else if (status == DownloadStatus.DOWNLOADING || status == DownloadStatus.PROBING) {
                     Button(

@@ -85,6 +85,11 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <service
+            android:name=".engine.SecurityScanService"
+            android:exported="false"
+            android:process=":scanner" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

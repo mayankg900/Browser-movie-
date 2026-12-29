@@ -63,6 +63,14 @@ class AeroRepository(
     suspend fun updateDownloadStatus(id: Long, status: String, speed: Long = 0L, error: String = "") =
         downloadDao.updateStatus(id, status, speed, error)
 
+    suspend fun updateDownloadPhase(
+        id: Long,
+        status: String,
+        phaseMessage: String,
+        phaseProgress: Int,
+        speed: Long = 0L
+    ) = downloadDao.updatePhase(id, status, phaseMessage, phaseProgress, speed)
+
     suspend fun updateDownloadProgress(id: Long, downloaded: Long, total: Long, speed: Long) =
         downloadDao.updateProgress(id, downloaded, total, speed)
 
@@ -79,8 +87,13 @@ class AeroRepository(
         id, fileName, savePath, mimeType, totalBytes, supportsRanges, threadCount, resolvedUrl
     )
 
-    suspend fun markDownloadCompleted(id: Long, finalBytes: Long, mediaStoreUri: String) =
-        downloadDao.markCompleted(id, finalBytes, mediaStoreUri, System.currentTimeMillis())
+    suspend fun markDownloadCompleted(
+        id: Long,
+        finalBytes: Long,
+        mediaStoreUri: String,
+        savePath: String,
+        fileName: String
+    ) = downloadDao.markCompleted(id, finalBytes, mediaStoreUri, savePath, fileName, System.currentTimeMillis())
 
     suspend fun updateSecurityScan(
         id: Long,
@@ -88,8 +101,17 @@ class AeroRepository(
         score: Int,
         summary: String,
         sha256: String,
-        findings: String
-    ) = downloadDao.updateSecurityScan(id, status, score, summary, sha256, findings)
+        findings: String,
+        isSampledHash: Boolean = false
+    ) = downloadDao.updateSecurityScan(id, status, score, summary, sha256, findings, isSampledHash)
+
+    suspend fun updateQuarantine(
+        id: Long,
+        quarantined: Boolean,
+        savePath: String,
+        mediaStoreUri: String,
+        summary: String
+    ) = downloadDao.updateQuarantine(id, quarantined, savePath, mediaStoreUri, summary)
 
     suspend fun replaceSegments(downloadId: Long, segments: List<DownloadSegmentEntity>) {
         downloadDao.deleteSegmentsForDownload(downloadId)
@@ -162,12 +184,15 @@ class AeroRepository(
     suspend fun setRedirectGuardMode(mode: RedirectGuardMode) = settingsStore.setRedirectGuardMode(mode)
     suspend fun addTrustedHost(hostOrUrl: String) = settingsStore.addTrustedHost(hostOrUrl)
     suspend fun removeTrustedHost(host: String) = settingsStore.removeTrustedHost(host)
+    suspend fun togglePausedShieldHost(hostOrUrl: String): Boolean = settingsStore.togglePausedShieldHost(hostOrUrl)
     suspend fun setAutoSniffEnabled(enabled: Boolean) = settingsStore.setAutoSniffEnabled(enabled)
     suspend fun setWifiOnly(enabled: Boolean) = settingsStore.setWifiOnly(enabled)
     suspend fun setDesktopModeDefault(enabled: Boolean) = settingsStore.setDesktopModeDefault(enabled)
     suspend fun setSpeedLimitKbPerSec(limitKb: Int) = settingsStore.setSpeedLimitKbPerSec(limitKb)
     suspend fun setSearchEngine(engine: SearchEngine) = settingsStore.setSearchEngine(engine)
     suspend fun setAutoExport(enabled: Boolean) = settingsStore.setAutoExport(enabled)
+    suspend fun setStorageMode(mode: com.example.data.model.StorageMode) = settingsStore.setStorageMode(mode)
+    suspend fun setCustomTreeUri(uri: String) = settingsStore.setCustomTreeUri(uri)
     suspend fun setGithubRepo(repo: String) = settingsStore.setGithubRepo(repo)
     suspend fun setAutoCheckUpdates(enabled: Boolean) = settingsStore.setAutoCheckUpdates(enabled)
 }

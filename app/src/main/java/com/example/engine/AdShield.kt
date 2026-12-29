@@ -376,6 +376,11 @@ object AdShield {
         return rootA == rootB
     }
 
+    fun isHostPaused(urlOrHost: String, pausedHosts: Set<String>): Boolean {
+        if (urlOrHost.isBlank() || pausedHosts.isEmpty()) return false
+        return isTrustedHost(urlOrHost, pausedHosts)
+    }
+
     fun isTrustedHost(url: String, trustedHosts: Set<String>): Boolean {
         val root = extractRootDomain(url)
         val host = extractHost(url)
@@ -464,8 +469,9 @@ object AdShield {
     }
 
     /**
-     * Injected into every page with live runtime toggle flags so disabling
-     * Popup Block, AdBlock, or Overlay Killer works immediately without breaking UX.
+     * Injected into every page with live runtime toggle flags, trusted-tap pass-through for
+     * legitimate target="_blank" / window.open download buttons, and debounced overlay sweeps
+     * so scrolling stays locked at 60/120Hz.
      */
     val SHIELD_SCRIPT: String = """
         (function() {
@@ -474,6 +480,9 @@ object AdShield {
           if (typeof window.__aeroOverlayKill === 'undefined') window.__aeroOverlayKill = true;
           if (window.__aeroShieldInstalled) return;
           window.__aeroShieldInstalled = true;
+
+          var lastTrustedTapMs = 0;
+          var sweepTimer = null;
 
           function debugLog(ctx, e) {
             try {
@@ -512,11 +521,12 @@ object AdShield {
             (document.head || document.documentElement).appendChild(style);
           } catch (e) { debugLog('cosmetic-css', e); }
 
-          // 2. Popup blocker (respects live __aeroPopupBlock flag)
+          // 2. Popup blocker: blocks automatic popups while letting real user-tapped window.open pass to WebChromeClient
           try {
             var origOpen = window.open;
             window.open = function(url, target, features) {
-              if (window.__aeroPopupBlock) {
+              var fromUserTap = (Date.now() - lastTrustedTapMs) < 900;
+              if (window.__aeroPopupBlock && !fromUserTap) {
                 report('popup', url || 'window.open');
                 return null;
               }
@@ -554,6 +564,7 @@ object AdShield {
           }
 
           function sweepOverlays() {
+            sweepTimer = null;
             if (!window.__aeroOverlayKill) return;
             try {
               var nodes = document.querySelectorAll('a, div, section, span');
@@ -572,6 +583,17 @@ object AdShield {
             } catch (e) { debugLog('sweep', e); }
           }
 
+          function scheduleSweep() {
+            if (!window.__aeroOverlayKill || sweepTimer !== null) return;
+            sweepTimer = setTimeout(function() {
+              if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(sweepOverlays);
+              } else {
+                sweepOverlays();
+              }
+            }, 450);
+          }
+
           // 4. Capture-phase click inspection: blocks invisible traps & records real visible user taps
           document.addEventListener('pointerdown', function(ev) {
             try {
@@ -585,18 +607,16 @@ object AdShield {
                 report('overlay', target.getAttribute && (target.getAttribute('href') || 'click-trap'));
                 return false;
               }
+              if (ev.isTrusted) {
+                lastTrustedTapMs = Date.now();
+              }
               var anchor = target && target.closest ? target.closest('a[href]') : null;
               if (anchor) {
                 var rect = anchor.getBoundingClientRect();
                 var cs = window.getComputedStyle(anchor);
                 var visible = rect.width > 4 && rect.height > 4 && parseFloat(cs.opacity) > 0.15;
                 if (visible) {
-                  var href = anchor.href || '';
-                  var targetAttr = (anchor.getAttribute('target') || '').toLowerCase();
-                  if (targetAttr === '_blank' && href && window.__aeroPopupBlock) {
-                    anchor.removeAttribute('target');
-                  }
-                  report('user_link_tap', href);
+                  report('user_link_tap', anchor.href || '');
                 } else if (window.__aeroOverlayKill) {
                   report('overlay', anchor.href || 'hidden-anchor');
                   ev.preventDefault();
@@ -611,7 +631,8 @@ object AdShield {
           try {
             var origClick = HTMLAnchorElement.prototype.click;
             HTMLAnchorElement.prototype.click = function() {
-              if (window.__aeroPopupBlock) {
+              var fromUserTap = (Date.now() - lastTrustedTapMs) < 900;
+              if (window.__aeroPopupBlock && !fromUserTap) {
                 try {
                   var rect = this.getBoundingClientRect();
                   var connected = document.body && document.body.contains(this);
@@ -628,10 +649,10 @@ object AdShield {
             };
           } catch (e) { debugLog('anchor-click-hook', e); }
 
-          sweepOverlays();
-          setInterval(sweepOverlays, 1400);
+          scheduleSweep();
+          setInterval(scheduleSweep, 2200);
           try {
-            var mo = new MutationObserver(function() { sweepOverlays(); });
+            var mo = new MutationObserver(function() { scheduleSweep(); });
             mo.observe(document.documentElement, { childList: true, subtree: true });
           } catch (e) { debugLog('mutation-observer', e); }
         })();

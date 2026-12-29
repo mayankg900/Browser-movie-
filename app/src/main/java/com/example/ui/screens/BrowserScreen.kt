@@ -7,12 +7,14 @@ import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Build
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.JsResult
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -97,6 +99,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -129,21 +132,66 @@ import com.example.engine.RedirectDecision
 import com.example.engine.ShieldEventType
 import com.example.ui.components.GlassCard
 import com.example.ui.theme.AeroTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+private data class QueuedShieldEvent(
+    val url: String,
+    val reason: String,
+    val type: ShieldEventType
+)
 
 private class TabShieldTracker {
     val lastUserLinkTapMs = AtomicLong(0L)
     val lastOverlayBlockedMs = AtomicLong(0L)
     @Volatile
     var lastUserLinkHref: String = ""
+
+    private val pendingEvents = ConcurrentLinkedQueue<QueuedShieldEvent>()
+    private val flushScheduled = AtomicBoolean(false)
+
+    fun enqueueShieldEvent(
+        view: WebView?,
+        url: String,
+        reason: String,
+        type: ShieldEventType,
+        onFlush: (List<QueuedShieldEvent>) -> Unit
+    ) {
+        if (pendingEvents.size < 40) {
+            pendingEvents.offer(QueuedShieldEvent(url, reason, type))
+        }
+        if (view != null && flushScheduled.compareAndSet(false, true)) {
+            view.postDelayed({
+                flushScheduled.set(false)
+                val batch = ArrayList<QueuedShieldEvent>()
+                while (true) {
+                    val ev = pendingEvents.poll() ?: break
+                    batch.add(ev)
+                }
+                if (batch.isNotEmpty()) {
+                    onFlush(batch)
+                }
+            }, 450L)
+        }
+    }
 }
 
 private data class PendingSslWarning(
     val host: String,
     val primaryErrorLabel: String,
     val handler: SslErrorHandler
+)
+
+private data class PendingJsDialog(
+    val message: String,
+    val isConfirm: Boolean,
+    val result: JsResult
 )
 
 @Composable
@@ -159,6 +207,7 @@ fun BrowserScreen(
     onConsumeAllowedOnceRedirect: () -> Unit,
     onSelectTab: (String) -> Unit,
     onAddTab: () -> Unit,
+    onOpenInNewTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onUpdateTabState: (
@@ -173,6 +222,7 @@ fun BrowserScreen(
     onRecordShieldEvent: (tabId: String, url: String, reason: String, type: ShieldEventType) -> Unit,
     onRequestRedirectPermission: (PendingRedirectPrompt) -> Unit,
     onOpenShieldSheet: () -> Unit,
+    onToggleSiteShieldPause: (String) -> Unit,
     onToggleTabDesktopMode: (String) -> Unit,
     onToggleBookmark: (title: String, url: String) -> Unit,
     onRecordHistory: (title: String, url: String) -> Unit,
@@ -187,17 +237,39 @@ fun BrowserScreen(
     val context = LocalContext.current
     val activity = context as? Activity
     val focusManager = LocalFocusManager.current
+    val ioScope = rememberCoroutineScope()
+    val warmedHosts = remember { ConcurrentHashMap<String, Long>() }
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
     val webViews = remember { mutableStateMapOf<String, WebView>() }
     val shieldTrackers = remember { mutableStateMapOf<String, TabShieldTracker>() }
     val latestSettings by rememberUpdatedState(settings)
     val latestAllowedOnce by rememberUpdatedState(allowedOnceRedirect)
 
+    fun preWarmIfNeeded(url: String) {
+        if (!FormatUtils.isSafeHttpUrl(url) || FormatUtils.isPresignedUrl(url) || FormatUtils.isDirectDownloadUrl(url)) {
+            return
+        }
+        val host = AdShield.extractHost(url)
+        if (host.isBlank()) return
+        val now = System.currentTimeMillis()
+        val last = warmedHosts[host] ?: 0L
+        if (now - last < 60_000L) return
+        warmedHosts[host] = now
+        ioScope.launch(Dispatchers.IO) {
+            NetworkClientProvider.preWarmHost(url)
+        }
+    }
+
     var addressInput by remember(activeTab.id, activeTab.url) { mutableStateOf(activeTab.url) }
     var isEditingAddress by remember { mutableStateOf(false) }
     var omnibarExpanded by remember { mutableStateOf(true) }
     var showTabSwitcher by remember { mutableStateOf(false) }
     var pendingSslWarning by remember { mutableStateOf<PendingSslWarning?>(null) }
+    var pendingJsDialog by remember { mutableStateOf<PendingJsDialog?>(null) }
+
+    val isCurrentSitePaused = remember(activeTab.url, settings.pausedShieldHosts) {
+        AdShield.isHostPaused(activeTab.url, settings.pausedShieldHosts)
+    }
 
     // Immersive HTML5 fullscreen video state
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
@@ -245,6 +317,7 @@ fun BrowserScreen(
     LaunchedEffect(pendingNavigation) {
         if (pendingNavigation != null) {
             val (tabId, url) = pendingNavigation
+            preWarmIfNeeded(url)
             webViews[tabId]?.loadUrl(url)
             omnibarExpanded = true
             onConsumePendingNavigation()
@@ -265,18 +338,29 @@ fun BrowserScreen(
         }
     }
 
+    // Re-sync live flags and auto-reload when per-site Pause Shield toggles
+    var lastPausedStateForTab by remember(activeTab.id) { mutableStateOf(isCurrentSitePaused) }
     LaunchedEffect(
         activeTab.id,
         settings.adShieldEnabled,
         settings.popupBlockEnabled,
-        settings.antiOverlayEnabled
+        settings.antiOverlayEnabled,
+        isCurrentSitePaused
     ) {
+        val effectiveAd = settings.adShieldEnabled && !isCurrentSitePaused
+        val effectivePopup = settings.popupBlockEnabled && !isCurrentSitePaused
+        val effectiveOverlay = settings.antiOverlayEnabled && !isCurrentSitePaused
         val js = AdShield.buildFlagSyncScript(
-            adBlockEnabled = settings.adShieldEnabled,
-            popupBlockEnabled = settings.popupBlockEnabled,
-            overlayKillEnabled = settings.antiOverlayEnabled
+            adBlockEnabled = effectiveAd,
+            popupBlockEnabled = effectivePopup,
+            overlayKillEnabled = effectiveOverlay
         )
-        webViews[activeTab.id]?.evaluateJavascript(js, null)
+        val wv = webViews[activeTab.id]
+        wv?.evaluateJavascript(js, null)
+        if (lastPausedStateForTab != isCurrentSitePaused) {
+            lastPausedStateForTab = isCurrentSitePaused
+            wv?.reload()
+        }
     }
 
     LaunchedEffect(tabs) {
@@ -298,6 +382,8 @@ fun BrowserScreen(
             }
             pendingSslWarning?.handler?.cancel()
             pendingSslWarning = null
+            pendingJsDialog?.result?.cancel()
+            pendingJsDialog = null
             webViews.values.forEach { wv ->
                 runCatching {
                     wv.stopLoading()
@@ -386,8 +472,27 @@ fun BrowserScreen(
                                                     target,
                                                     settings.searchEngine.queryUrlPrefix
                                                 )
-                                                webViews[activeTab.id]?.loadUrl(normalized)
-                                                onUpdateTabState(activeTab.id, normalized, null, null, null, null, null)
+                                                if (FormatUtils.isDirectDownloadUrl(normalized)) {
+                                                    // Open NewDownloadSheet with untouched URL (never load as WebView page)
+                                                    val cookies = runCatching {
+                                                        CookieManager.getInstance().getCookie(normalized).orEmpty()
+                                                    }.getOrDefault("")
+                                                    onInterceptDownload(
+                                                        PendingDownloadRequest(
+                                                            url = normalized,
+                                                            suggestedFileName = FormatUtils.extractFileName(normalized),
+                                                            referer = activeTab.url,
+                                                            origin = MediaSniffer.extractOrigin(activeTab.url).orEmpty(),
+                                                            cookies = cookies,
+                                                            userAgent = webViews[activeTab.id]?.settings?.userAgentString
+                                                                ?: NetworkClientProvider.DEFAULT_MOBILE_UA
+                                                        )
+                                                    )
+                                                } else {
+                                                    preWarmIfNeeded(normalized)
+                                                    webViews[activeTab.id]?.loadUrl(normalized)
+                                                    onUpdateTabState(activeTab.id, normalized, null, null, null, null, null)
+                                                }
                                             }
                                         }
                                     ),
@@ -447,7 +552,7 @@ fun BrowserScreen(
                         }
                     }
 
-                    // Compact quick bookmark strip
+                    // Compact quick bookmark strip (+ per-site Shield Paused pill when paused)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -456,6 +561,36 @@ fun BrowserScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (isCurrentSitePaused) {
+                            Surface(
+                                shape = CircleShape,
+                                color = palette.warning.copy(alpha = 0.20f),
+                                border = BorderStroke(0.75.dp, palette.warning.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .height(30.dp)
+                                    .clickable { onToggleSiteShieldPause(activeTab.url) }
+                                    .testTag("resume_site_shield_chip")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Shield,
+                                        contentDescription = null,
+                                        tint = palette.warning,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Shield Paused • Resume",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.warning,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                         bookmarks.take(5).forEach { bm ->
                             Surface(
                                 shape = CircleShape,
@@ -466,6 +601,7 @@ fun BrowserScreen(
                                     .clickable {
                                         isEditingAddress = false
                                         focusManager.clearFocus()
+                                        preWarmIfNeeded(bm.url)
                                         webViews[activeTab.id]?.loadUrl(bm.url)
                                         onOpenUrl(bm.url)
                                     }
@@ -524,6 +660,12 @@ fun BrowserScreen(
                                     } else {
                                         false
                                     }
+                                },
+                                onPreWarmHost = { url -> preWarmIfNeeded(url) },
+                                onOpenInNewTab = onOpenInNewTab,
+                                onJsDialog = { dialog ->
+                                    pendingJsDialog?.result?.cancel()
+                                    pendingJsDialog = dialog
                                 },
                                 onScrollDirection = { showOmnibar ->
                                     omnibarExpanded = showOmnibar
@@ -658,7 +800,7 @@ fun BrowserScreen(
                         ) {
                             BadgedBox(
                                 badge = {
-                                    if (activeTab.blockedCount > 0) {
+                                    if (activeTab.blockedCount > 0 && !isCurrentSitePaused) {
                                         Badge(
                                             containerColor = palette.success,
                                             contentColor = palette.onAccent
@@ -672,9 +814,13 @@ fun BrowserScreen(
                                 }
                             ) {
                                 Icon(
-                                    imageVector = if (settings.adShieldEnabled) Icons.Rounded.Shield else Icons.Outlined.Shield,
+                                    imageVector = if (settings.adShieldEnabled && !isCurrentSitePaused) Icons.Rounded.Shield else Icons.Outlined.Shield,
                                     contentDescription = "Open AdBlock & Redirect Shield",
-                                    tint = if (settings.adShieldEnabled) palette.success else palette.textMuted
+                                    tint = when {
+                                        isCurrentSitePaused -> palette.warning
+                                        settings.adShieldEnabled -> palette.success
+                                        else -> palette.textMuted
+                                    }
                                 )
                             }
                         }
@@ -763,6 +909,52 @@ fun BrowserScreen(
                     .background(Color.Black)
             )
         }
+    }
+
+    // Safe JS Alert / Confirm dialogs so button/download flows never hang
+    pendingJsDialog?.let { dlg ->
+        AlertDialog(
+            onDismissRequest = {
+                dlg.result.cancel()
+                pendingJsDialog = null
+            },
+            containerColor = palette.glassFillStrong,
+            title = {
+                Text(
+                    text = FormatUtils.formatHost(activeTab.url).ifBlank { "Page message" },
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Text(text = dlg.message, color = palette.textSecondary)
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        dlg.result.confirm()
+                        pendingJsDialog = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.primary,
+                        contentColor = palette.onAccent
+                    )
+                ) {
+                    Text(if (dlg.isConfirm) "OK" else "Close", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = if (dlg.isConfirm) {
+                {
+                    TextButton(
+                        onClick = {
+                            dlg.result.cancel()
+                            pendingJsDialog = null
+                        }
+                    ) {
+                        Text("Cancel", color = palette.textSecondary)
+                    }
+                }
+            } else null
+        )
     }
 
     // Safe SSL Certificate Warning Dialog (never silently proceeds!)
@@ -998,6 +1190,9 @@ private fun createConfiguredWebView(
     tracker: TabShieldTracker,
     currentSettings: () -> AppSettings,
     consumeAllowedOnce: (String) -> Boolean,
+    onPreWarmHost: (String) -> Unit,
+    onOpenInNewTab: (String) -> Unit,
+    onJsDialog: (PendingJsDialog) -> Unit,
     onScrollDirection: (showOmnibar: Boolean) -> Unit,
     onSslErrorWarning: (PendingSslWarning) -> Unit,
     onShowCustomView: (View, WebChromeClient.CustomViewCallback?) -> Unit,
@@ -1018,9 +1213,144 @@ private fun createConfiguredWebView(
     onInterceptDownload: (PendingDownloadRequest) -> Unit
 ): WebView {
     return WebView(context).apply {
+        // Smooth 60/120Hz GPU-accelerated rendering
+        setLayerType(View.LAYER_TYPE_HARDWARE, null)
         setBackgroundColor(android.graphics.Color.parseColor("#05080F"))
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+        fun emitThrottled(url: String, reason: String, type: ShieldEventType) {
+            tracker.enqueueShieldEvent(this, url, reason, type) { batch ->
+                batch.forEach { ev -> onRecordShieldEvent(tabId, ev.url, ev.reason, ev.type) }
+            }
+        }
+
+        fun routeUrlDecision(
+            view: WebView?,
+            targetUrl: String,
+            hasGesture: Boolean,
+            isServerRedirect: Boolean,
+            openAllowedInNewTab: Boolean
+        ): Boolean {
+            if (targetUrl.isBlank()) return true
+            val currentUrl = view?.url.orEmpty()
+            val cfg = currentSettings()
+            val sitePaused = AdShield.isHostPaused(currentUrl, cfg.pausedShieldHosts)
+
+            if (FormatUtils.isSafeHttpUrl(targetUrl) &&
+                FormatUtils.isDirectDownloadUrl(targetUrl) &&
+                !targetUrl.contains(".m3u8", ignoreCase = true) &&
+                !targetUrl.contains(".mpd", ignoreCase = true) &&
+                (sitePaused || !cfg.adShieldEnabled || !AdShield.shouldBlock(targetUrl))
+            ) {
+                val cookies = runCatching {
+                    CookieManager.getInstance().getCookie(targetUrl)
+                        ?: currentUrl.takeIf { it.isNotBlank() }?.let { CookieManager.getInstance().getCookie(it) }
+                }.getOrNull().orEmpty()
+                onInterceptDownload(
+                    PendingDownloadRequest(
+                        url = targetUrl,
+                        suggestedFileName = FormatUtils.extractFileName(targetUrl),
+                        referer = currentUrl,
+                        origin = MediaSniffer.extractOrigin(currentUrl).orEmpty(),
+                        cookies = cookies,
+                        userAgent = view?.settings?.userAgentString ?: NetworkClientProvider.DEFAULT_MOBILE_UA
+                    )
+                )
+                return true
+            }
+
+            if (consumeAllowedOnce(targetUrl)) {
+                if (openAllowedInNewTab) onOpenInNewTab(targetUrl)
+                return openAllowedInNewTab
+            }
+
+            if (!FormatUtils.isSafeHttpUrl(targetUrl)) {
+                if (!sitePaused && (cfg.redirectBlockEnabled || cfg.popupBlockEnabled)) {
+                    emitThrottled(targetUrl, "Blocked non-web app scheme redirect", ShieldEventType.SPAM_REDIRECT)
+                }
+                return true
+            }
+
+            if (sitePaused) {
+                if (openAllowedInNewTab) {
+                    onPreWarmHost(targetUrl)
+                    onOpenInNewTab(targetUrl)
+                    return true
+                }
+                return false
+            }
+
+            if (!cfg.redirectBlockEnabled) {
+                if (cfg.adShieldEnabled && AdShield.shouldBlock(targetUrl, isMainFrame = true)) {
+                    emitThrottled(targetUrl, "Blocked ad/popunder domain", ShieldEventType.AD_TRACKER)
+                    return true
+                }
+                if (openAllowedInNewTab) {
+                    onPreWarmHost(targetUrl)
+                    onOpenInNewTab(targetUrl)
+                    return true
+                }
+                return false
+            }
+
+            val now = System.currentTimeMillis()
+            val recentLinkTap = (now - tracker.lastUserLinkTapMs.get()) < 2200L &&
+                (tracker.lastUserLinkHref.isBlank() || AdShield.isSameSite(tracker.lastUserLinkHref, targetUrl))
+            val overlayJustBlocked = (now - tracker.lastOverlayBlockedMs.get()) < 2200L
+            val hitType = view?.hitTestResult?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
+            val hitIsLink = hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+
+            val decision = AdShield.classifyRedirect(
+                currentUrl = currentUrl,
+                targetUrl = targetUrl,
+                mode = cfg.redirectGuardMode,
+                trustedHosts = cfg.trustedHosts,
+                hasGesture = hasGesture,
+                isServerRedirect = isServerRedirect,
+                recentUserLinkTap = recentLinkTap,
+                recentHitTestIsLink = hitIsLink,
+                overlayRecentlyBlocked = overlayJustBlocked
+            )
+
+            return when (decision) {
+                RedirectDecision.Allow -> {
+                    onPreWarmHost(targetUrl)
+                    if (openAllowedInNewTab) {
+                        onOpenInNewTab(targetUrl)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                is RedirectDecision.BlockSpam -> {
+                    emitThrottled(targetUrl, decision.reason, ShieldEventType.SPAM_REDIRECT)
+                    true
+                }
+                is RedirectDecision.Prompt -> {
+                    emitThrottled(
+                        targetUrl,
+                        decision.reason,
+                        if (decision.isSuspicious) ShieldEventType.SPAM_REDIRECT else ShieldEventType.CROSS_SITE_PROMPT
+                    )
+                    onRequestRedirectPermission(
+                        PendingRedirectPrompt(
+                            id = UUID.randomUUID().toString(),
+                            tabId = tabId,
+                            fromHost = AdShield.extractHost(currentUrl),
+                            targetUrl = targetUrl,
+                            targetHost = AdShield.extractHost(targetUrl).ifBlank { targetUrl },
+                            isSuspicious = decision.isSuspicious,
+                            reason = decision.reason,
+                            hasGesture = hasGesture,
+                            isServerRedirect = isServerRedirect
+                        )
+                    )
+                    true
+                }
+            }
+        }
 
         settings.apply {
             javaScriptEnabled = true
@@ -1033,6 +1363,9 @@ private fun createConfiguredWebView(
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = false
             mediaPlaybackRequiresUserGesture = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                offscreenPreRaster = true
+            }
             // Hardened WebSettings: block local file/content URI exfiltration
             allowFileAccess = false
             allowContentAccess = false
@@ -1064,29 +1397,17 @@ private fun createConfiguredWebView(
                 @JavascriptInterface
                 fun onShieldEvent(type: String, detail: String) {
                     val now = System.currentTimeMillis()
-                    post {
-                        when (type) {
-                            "overlay" -> {
-                                tracker.lastOverlayBlockedMs.set(now)
-                                onRecordShieldEvent(
-                                    tabId,
-                                    detail,
-                                    "Neutralized invisible overlay click-trap",
-                                    ShieldEventType.OVERLAY_TRAP
-                                )
-                            }
-                            "popup" -> {
-                                onRecordShieldEvent(
-                                    tabId,
-                                    detail,
-                                    "Blocked scripted popup / synthetic redirect",
-                                    ShieldEventType.POPUP_BLOCKED
-                                )
-                            }
-                            "user_link_tap" -> {
-                                tracker.lastUserLinkTapMs.set(now)
-                                tracker.lastUserLinkHref = detail
-                            }
+                    when (type) {
+                        "overlay" -> {
+                            tracker.lastOverlayBlockedMs.set(now)
+                            emitThrottled(detail, "Neutralized invisible overlay click-trap", ShieldEventType.OVERLAY_TRAP)
+                        }
+                        "popup" -> {
+                            emitThrottled(detail, "Blocked scripted popup / synthetic redirect", ShieldEventType.POPUP_BLOCKED)
+                        }
+                        "user_link_tap" -> {
+                            tracker.lastUserLinkTapMs.set(now)
+                            tracker.lastUserLinkHref = detail
                         }
                     }
                 }
@@ -1122,114 +1443,13 @@ private fun createConfiguredWebView(
                 request: WebResourceRequest?
             ): Boolean {
                 val targetUrl = request?.url?.toString().orEmpty()
-                if (targetUrl.isBlank()) return true
-
-                if (FormatUtils.isSafeHttpUrl(targetUrl) &&
-                    MediaSniffer.isDownloadableFileUrl(targetUrl) &&
-                    !targetUrl.contains(".m3u8") &&
-                    !targetUrl.contains(".mpd") &&
-                    !AdShield.shouldBlock(targetUrl)
-                ) {
-                    val cookies = CookieManager.getInstance().getCookie(targetUrl).orEmpty()
-                    val ref = view?.url.orEmpty()
-                    onInterceptDownload(
-                        PendingDownloadRequest(
-                            url = targetUrl,
-                            suggestedFileName = FormatUtils.extractFileName(targetUrl),
-                            referer = ref,
-                            origin = MediaSniffer.extractOrigin(ref).orEmpty(),
-                            cookies = cookies,
-                            userAgent = view?.settings?.userAgentString.orEmpty()
-                        )
-                    )
-                    return true
-                }
-
-                if (consumeAllowedOnce(targetUrl)) {
-                    return false
-                }
-
-                val cfg = currentSettings()
-                if (!FormatUtils.isSafeHttpUrl(targetUrl)) {
-                    if (cfg.redirectBlockEnabled || cfg.popupBlockEnabled) {
-                        onRecordShieldEvent(
-                            tabId,
-                            targetUrl,
-                            "Blocked non-web app scheme redirect",
-                            ShieldEventType.SPAM_REDIRECT
-                        )
-                    }
-                    return true
-                }
-
-                if (!cfg.redirectBlockEnabled) {
-                    if (cfg.adShieldEnabled && AdShield.shouldBlock(targetUrl, isMainFrame = true)) {
-                        onRecordShieldEvent(
-                            tabId,
-                            targetUrl,
-                            "Blocked ad/popunder domain",
-                            ShieldEventType.AD_TRACKER
-                        )
-                        return true
-                    }
-                    return false
-                }
-
-                val now = System.currentTimeMillis()
-                val recentLinkTap = (now - tracker.lastUserLinkTapMs.get()) < 2200L &&
-                    (tracker.lastUserLinkHref.isBlank() ||
-                        AdShield.isSameSite(tracker.lastUserLinkHref, targetUrl))
-                val overlayJustBlocked = (now - tracker.lastOverlayBlockedMs.get()) < 2200L
-                val hitType = view?.hitTestResult?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
-                val hitIsLink = hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
-                    hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
-
-                val decision = AdShield.classifyRedirect(
-                    currentUrl = view?.url.orEmpty(),
+                return routeUrlDecision(
+                    view = view,
                     targetUrl = targetUrl,
-                    mode = cfg.redirectGuardMode,
-                    trustedHosts = cfg.trustedHosts,
                     hasGesture = request?.hasGesture() ?: false,
                     isServerRedirect = request?.isRedirect ?: false,
-                    recentUserLinkTap = recentLinkTap,
-                    recentHitTestIsLink = hitIsLink,
-                    overlayRecentlyBlocked = overlayJustBlocked
+                    openAllowedInNewTab = false
                 )
-
-                return when (decision) {
-                    RedirectDecision.Allow -> false
-                    is RedirectDecision.BlockSpam -> {
-                        onRecordShieldEvent(
-                            tabId,
-                            targetUrl,
-                            decision.reason,
-                            ShieldEventType.SPAM_REDIRECT
-                        )
-                        true
-                    }
-                    is RedirectDecision.Prompt -> {
-                        onRecordShieldEvent(
-                            tabId,
-                            targetUrl,
-                            decision.reason,
-                            if (decision.isSuspicious) ShieldEventType.SPAM_REDIRECT else ShieldEventType.CROSS_SITE_PROMPT
-                        )
-                        onRequestRedirectPermission(
-                            PendingRedirectPrompt(
-                                id = UUID.randomUUID().toString(),
-                                tabId = tabId,
-                                fromHost = AdShield.extractHost(view?.url.orEmpty()),
-                                targetUrl = targetUrl,
-                                targetHost = AdShield.extractHost(targetUrl).ifBlank { targetUrl },
-                                isSuspicious = decision.isSuspicious,
-                                reason = decision.reason,
-                                hasGesture = request?.hasGesture() ?: false,
-                                isServerRedirect = request?.isRedirect ?: false
-                            )
-                        )
-                        true
-                    }
-                }
             }
 
             override fun shouldInterceptRequest(
@@ -1238,19 +1458,13 @@ private fun createConfiguredWebView(
             ): WebResourceResponse? {
                 val reqUrl = request?.url?.toString().orEmpty()
                 val cfg = currentSettings()
+                val reqReferer = request?.requestHeaders?.get("Referer").orEmpty()
+                val isPaused = AdShield.isHostPaused(reqReferer.ifBlank { view?.url.orEmpty() }, cfg.pausedShieldHosts)
                 val isMain = request?.isForMainFrame ?: false
-                if (cfg.adShieldEnabled && AdShield.shouldBlock(reqUrl, isMainFrame = isMain)) {
-                    view?.post {
-                        onRecordShieldEvent(
-                            tabId,
-                            reqUrl,
-                            "Blocked ad/tracker resource",
-                            ShieldEventType.AD_TRACKER
-                        )
-                    }
+                if (!isPaused && cfg.adShieldEnabled && AdShield.shouldBlock(reqUrl, isMainFrame = isMain)) {
+                    emitThrottled(reqUrl, "Blocked ad/tracker resource", ShieldEventType.AD_TRACKER)
                     return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
                 }
-                val reqReferer = request?.requestHeaders?.get("Referer").orEmpty()
                 val reqOrigin = request?.requestHeaders?.get("Origin").orEmpty()
                     .ifBlank { MediaSniffer.extractOrigin(reqReferer).orEmpty() }
                 val cookies = runCatching {
@@ -1272,18 +1486,19 @@ private fun createConfiguredWebView(
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (!url.isNullOrBlank()) onPreWarmHost(url)
                 onUpdateTabState(tabId, url, null, true, 10, view?.canGoBack(), view?.canGoForward())
                 val cfg = currentSettings()
+                val paused = AdShield.isHostPaused(url.orEmpty(), cfg.pausedShieldHosts)
+                val effAd = cfg.adShieldEnabled && !paused
+                val effPopup = cfg.popupBlockEnabled && !paused
+                val effOverlay = cfg.antiOverlayEnabled && !paused
                 view?.evaluateJavascript(
-                    AdShield.buildFlagSyncScript(
-                        cfg.adShieldEnabled,
-                        cfg.popupBlockEnabled,
-                        cfg.antiOverlayEnabled
-                    ),
+                    AdShield.buildFlagSyncScript(effAd, effPopup, effOverlay),
                     null
                 )
                 view?.evaluateJavascript(AdShield.SHIELD_SCRIPT, null)
-                if (cfg.adShieldEnabled) {
+                if (effAd) {
                     val cssJs = AdShield.dynamicFilterEngine?.cosmeticCssInjectionScript().orEmpty()
                     if (cssJs.isNotBlank()) view?.evaluateJavascript(cssJs, null)
                 }
@@ -1293,16 +1508,16 @@ private fun createConfiguredWebView(
                 val pageTitle = view?.title
                 onUpdateTabState(tabId, url, pageTitle, false, 100, view?.canGoBack(), view?.canGoForward())
                 val cfg = currentSettings()
+                val paused = AdShield.isHostPaused(url.orEmpty(), cfg.pausedShieldHosts)
+                val effAd = cfg.adShieldEnabled && !paused
+                val effPopup = cfg.popupBlockEnabled && !paused
+                val effOverlay = cfg.antiOverlayEnabled && !paused
                 view?.evaluateJavascript(
-                    AdShield.buildFlagSyncScript(
-                        cfg.adShieldEnabled,
-                        cfg.popupBlockEnabled,
-                        cfg.antiOverlayEnabled
-                    ),
+                    AdShield.buildFlagSyncScript(effAd, effPopup, effOverlay),
                     null
                 )
                 view?.evaluateJavascript(AdShield.SHIELD_SCRIPT, null)
-                if (cfg.adShieldEnabled) {
+                if (effAd) {
                     val cssJs = AdShield.dynamicFilterEngine?.cosmeticCssInjectionScript().orEmpty()
                     if (cssJs.isNotBlank()) view?.evaluateJavascript(cssJs, null)
                 }
@@ -1339,6 +1554,28 @@ private fun createConfiguredWebView(
                 onUpdateTabState(tabId, null, title, null, null, null, null)
             }
 
+            override fun onJsAlert(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?
+            ): Boolean {
+                if (result == null) return false
+                onJsDialog(PendingJsDialog(message.orEmpty(), isConfirm = false, result = result))
+                return true
+            }
+
+            override fun onJsConfirm(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?
+            ): Boolean {
+                if (result == null) return false
+                onJsDialog(PendingJsDialog(message.orEmpty(), isConfirm = true, result = result))
+                return true
+            }
+
             override fun onCreateWindow(
                 view: WebView?,
                 isDialog: Boolean,
@@ -1346,27 +1583,90 @@ private fun createConfiguredWebView(
                 resultMsg: Message?
             ): Boolean {
                 val cfg = currentSettings()
-                if (cfg.popupBlockEnabled) {
-                    onRecordShieldEvent(
-                        tabId,
-                        view?.url.orEmpty(),
-                        "Blocked popup window attempt",
-                        ShieldEventType.POPUP_BLOCKED
-                    )
+                val currentUrl = view?.url.orEmpty()
+                val sitePaused = AdShield.isHostPaused(currentUrl, cfg.pausedShieldHosts)
+                val hit = view?.hitTestResult
+                val hitUrl = hit?.extra?.takeIf { FormatUtils.isSafeHttpUrl(it) }
+                val userLinkRecent = (System.currentTimeMillis() - tracker.lastUserLinkTapMs.get()) < 1500L
+                val isGenuineGesture = isUserGesture || userLinkRecent || hitUrl != null
+
+                if (!isGenuineGesture && !sitePaused && cfg.popupBlockEnabled) {
+                    emitThrottled(currentUrl, "Blocked automatic popup window", ShieldEventType.POPUP_BLOCKED)
+                    return false
                 }
-                return false
+
+                // Direct URL already known via hitTestResult
+                if (hitUrl != null) {
+                    routeUrlDecision(
+                        view = view,
+                        targetUrl = hitUrl,
+                        hasGesture = true,
+                        isServerRedirect = false,
+                        openAllowedInNewTab = true
+                    )
+                    return false
+                }
+
+                // JS button window.open(url) / form target="_blank": capture URL through temporary WebView transport
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val tempHandled = AtomicBoolean(false)
+                val tempWebView = WebView(context).apply {
+                    settings.javaScriptEnabled = false
+                    webViewClient = object : WebViewClient() {
+                        private fun captureAndDestroy(capturedUrl: String, isRedirect: Boolean) {
+                            if (tempHandled.compareAndSet(false, true)) {
+                                post {
+                                    if (capturedUrl.isNotBlank()) {
+                                        routeUrlDecision(
+                                            view = view,
+                                            targetUrl = capturedUrl,
+                                            hasGesture = isGenuineGesture,
+                                            isServerRedirect = isRedirect,
+                                            openAllowedInNewTab = true
+                                        )
+                                    }
+                                    runCatching {
+                                        stopLoading()
+                                        destroy()
+                                    }
+                                }
+                            }
+                        }
+
+                        override fun shouldOverrideUrlLoading(
+                            tempView: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val target = request?.url?.toString().orEmpty()
+                            captureAndDestroy(target, request?.isRedirect ?: false)
+                            return true
+                        }
+
+                        override fun onPageStarted(tempView: WebView?, url: String?, favicon: Bitmap?) {
+                            captureAndDestroy(url.orEmpty(), false)
+                        }
+                    }
+                }
+                transport.webView = tempWebView
+                resultMsg.sendToTarget()
+                return true
             }
         }
 
         setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
             if (!FormatUtils.isSafeHttpUrl(url)) return@setDownloadListener
-            if (currentSettings().adShieldEnabled && AdShield.shouldBlock(url)) {
-                onRecordShieldEvent(tabId, url, "Blocked malicious ad download", ShieldEventType.AD_TRACKER)
+            val cfg = currentSettings()
+            val ref = this.url.orEmpty()
+            val sitePaused = AdShield.isHostPaused(ref, cfg.pausedShieldHosts)
+            if (!sitePaused && cfg.adShieldEnabled && AdShield.shouldBlock(url)) {
+                emitThrottled(url, "Blocked malicious ad download", ShieldEventType.AD_TRACKER)
                 return@setDownloadListener
             }
-            val cookies = CookieManager.getInstance().getCookie(url).orEmpty()
+            val cookies = runCatching {
+                CookieManager.getInstance().getCookie(url)
+                    ?: ref.takeIf { it.isNotBlank() }?.let { CookieManager.getInstance().getCookie(it) }
+            }.getOrNull().orEmpty()
             val fileName = FormatUtils.extractFileName(url, contentDisposition, mimeType)
-            val ref = this.url.orEmpty()
             onInterceptDownload(
                 PendingDownloadRequest(
                     url = url,
@@ -1376,11 +1676,12 @@ private fun createConfiguredWebView(
                     referer = ref,
                     origin = MediaSniffer.extractOrigin(ref).orEmpty(),
                     cookies = cookies,
-                    userAgent = userAgent.orEmpty()
+                    userAgent = userAgent?.takeIf { it.isNotBlank() } ?: this.settings.userAgentString
                 )
             )
         }
 
+        onPreWarmHost(initialUrl)
         loadUrl(initialUrl)
     }
 }

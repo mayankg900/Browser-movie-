@@ -76,14 +76,28 @@ fun DownloadsScreen(
     onPlayInCinema: (DownloadWithSegments) -> Unit,
     onShareFile: (DownloadWithSegments) -> Unit,
     onDeleteDownload: (Long) -> Unit,
+    onQuarantineDownload: (Long) -> Unit = {},
     contentPadding: PaddingValues
 ) {
     val palette = AeroTheme.palette
-    val activeCount = remember(downloads) {
-        downloads.count {
+    val activeRunning = remember(downloads) {
+        downloads.filter {
             it.download.downloadStatus == DownloadStatus.DOWNLOADING ||
-                it.download.downloadStatus == DownloadStatus.PROBING
+                it.download.downloadStatus == DownloadStatus.PROBING ||
+                it.download.downloadStatus == DownloadStatus.MERGING ||
+                it.download.downloadStatus == DownloadStatus.SCANNING ||
+                it.download.downloadStatus == DownloadStatus.EXPORTING
         }
+    }
+    val activeCount = activeRunning.size
+    val liveThreadCount = remember(activeRunning, defaultThreads) {
+        activeRunning
+            .filter {
+                it.download.downloadStatus == DownloadStatus.DOWNLOADING ||
+                    it.download.downloadStatus == DownloadStatus.PROBING
+            }
+            .maxOfOrNull { it.download.threadCount }
+            ?.takeIf { it > 0 } ?: defaultThreads
     }
     val completedCount = remember(downloads) {
         downloads.count { it.download.downloadStatus == DownloadStatus.COMPLETED }
@@ -94,6 +108,9 @@ fun DownloadsScreen(
             DownloadFilter.ACTIVE -> downloads.filter {
                 it.download.downloadStatus == DownloadStatus.DOWNLOADING ||
                     it.download.downloadStatus == DownloadStatus.PROBING ||
+                    it.download.downloadStatus == DownloadStatus.MERGING ||
+                    it.download.downloadStatus == DownloadStatus.SCANNING ||
+                    it.download.downloadStatus == DownloadStatus.EXPORTING ||
                     it.download.downloadStatus == DownloadStatus.QUEUED
             }
             DownloadFilter.VIDEOS -> downloads.filter {
@@ -207,7 +224,7 @@ fun DownloadsScreen(
                             }
                         }
                         StatusPill(
-                            label = "${defaultThreads}T BOOST",
+                            label = "${liveThreadCount}T BOOST",
                             accentColor = palette.primary,
                             icon = Icons.Rounded.Bolt
                         )
@@ -356,7 +373,8 @@ fun DownloadsScreen(
                     onOpen = { onOpenFile(item) },
                     onPlayInCinema = { onPlayInCinema(item) },
                     onShare = { onShareFile(item) },
-                    onDelete = { onDeleteDownload(item.download.id) }
+                    onDelete = { onDeleteDownload(item.download.id) },
+                    onQuarantine = { onQuarantineDownload(item.download.id) }
                 )
             }
         }

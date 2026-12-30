@@ -106,8 +106,8 @@ class AeroParts1To7UnitTest {
 
     @Test
     fun manifest_version_fileProvider_and_postDownloadStatuses_areConfigured() {
-        assertEquals(4, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.1", BuildConfig.VERSION_NAME)
+        assertEquals(5, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.2", BuildConfig.VERSION_NAME)
         assertEquals("com.aistudio.aerodl.vxqmtk", BuildConfig.APPLICATION_ID)
 
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -130,5 +130,28 @@ class AeroParts1To7UnitTest {
         assertTrue(DownloadStatus.SCANNING in DownloadStatus.entries)
         assertTrue(DownloadStatus.EXPORTING in DownloadStatus.entries)
         assertEquals(3, StorageMode.entries.size)
+    }
+
+    @Test
+    fun formatUtils_unwrapsIntentFallbackUrlsSafely() {
+        val withFallback = "intent://hub.example/dl#Intent;scheme=https;package=com.android.chrome;" +
+            "S.browser_fallback_url=https%3A%2F%2Fcdn.example%2Fmovie%2F1080p;end"
+        assertEquals(
+            "https://cdn.example/movie/1080p",
+            FormatUtils.extractSafeIntentFallbackUrl(withFallback)
+        )
+
+        val withSchemeOnly = "intent://hub.example/file/42#Intent;scheme=https;package=com.android.chrome;end"
+        assertEquals(
+            "https://hub.example/file/42",
+            FormatUtils.extractSafeIntentFallbackUrl(withSchemeOnly)
+        )
+
+        assertEquals(null, FormatUtils.extractSafeIntentFallbackUrl("market://details?id=com.example.app"))
+        assertEquals(
+            null,
+            FormatUtils.extractSafeIntentFallbackUrl("intent://open#Intent;scheme=tg;package=org.telegram.messenger;end")
+        )
+        assertEquals(null, FormatUtils.extractSafeIntentFallbackUrl("https://example.com/normal"))
     }
 }

@@ -9,8 +9,8 @@ These rules are **mandatory** for all future edits, pull requests, CI changes, a
 
 ## Rule 2 — Versioning
 - On every new build or release update, always:
-  - Increment `versionCode` by `+1` (currently `4` for `1.2.1`).
-  - Bump semantic `versionName` (`MAJOR.MINOR.PATCH`, currently `"1.2.1"`).
+  - Increment `versionCode` by `+1` (currently `5` for `1.2.2`).
+  - Bump semantic `versionName` (`MAJOR.MINOR.PATCH`, currently `"1.2.2"`).
 - Keep unit test assertions (`AeroParts1To7UnitTest.kt`) in sync with `BuildConfig.VERSION_CODE` and `BuildConfig.VERSION_NAME`.
 - GitHub Actions (`.github/workflows/build-apk.yml`) reads `versionName` directly from `app/build.gradle.kts` to tag and publish `v<versionName>` with `AeroDL-v<versionName>.apk`.
 

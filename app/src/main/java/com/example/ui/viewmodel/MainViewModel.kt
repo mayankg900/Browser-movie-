@@ -189,7 +189,6 @@ class MainViewModel(
             )
             _tabs.update { it + newTab }
             _activeTabId.value = newTab.id
-            _pendingTabNavigation.value = newTab.id to normalized
         } else {
             val targetId = _activeTabId.value
             _tabs.update { list ->

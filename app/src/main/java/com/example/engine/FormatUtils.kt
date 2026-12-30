@@ -267,6 +267,40 @@ object FormatUtils {
             url.startsWith("https://", ignoreCase = true)
     }
 
+    /**
+     * Unwraps Chrome-style `intent://...#Intent;...;end` links to an in-app HTTP(S) URL
+     * without ever launching an external app. Returns null for non-web schemes.
+     */
+    fun extractSafeIntentFallbackUrl(rawUrl: String): String? {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("intent://", ignoreCase = true)) return null
+        val intentPart = trimmed.substringAfter("#Intent;", "")
+        if (intentPart.isNotBlank()) {
+            val tokens = intentPart.substringBefore(";end").split(';')
+            val fallbackRaw = tokens
+                .firstOrNull { it.startsWith("S.browser_fallback_url=", ignoreCase = true) }
+                ?.substringAfter('=')
+            if (!fallbackRaw.isNullOrBlank()) {
+                val decoded = runCatching {
+                    URLDecoder.decode(fallbackRaw.replace("+", "%2B"), "UTF-8")
+                }.getOrDefault(fallbackRaw)
+                if (isSafeHttpUrl(decoded)) return decoded
+            }
+            val scheme = tokens
+                .firstOrNull { it.startsWith("scheme=", ignoreCase = true) }
+                ?.substringAfter('=')
+                ?.lowercase(Locale.US)
+            if (scheme == "https" || scheme == "http") {
+                val hostAndPath = trimmed.substringAfter("://").substringBefore("#Intent;")
+                if (hostAndPath.isNotBlank()) {
+                    val candidate = "$scheme://$hostAndPath"
+                    if (isSafeHttpUrl(candidate)) return candidate
+                }
+            }
+        }
+        return null
+    }
+
     fun fileExtension(fileName: String): String {
         return fileName.substringAfterLast('.', "").uppercase(Locale.US).take(6)
     }

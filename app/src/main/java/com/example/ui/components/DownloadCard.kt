@@ -172,7 +172,7 @@ fun DownloadCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(width = if (thumbBitmap != null) 66.dp else 44.dp, height = 44.dp)
+                        .size(width = if (thumbBitmap != null) 60.dp else 44.dp, height = 44.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(accent.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
@@ -206,7 +206,7 @@ fun DownloadCard(
                         )
                     }
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = entity.fileName,
@@ -218,7 +218,7 @@ fun DownloadCard(
                     Spacer(Modifier.height(4.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         PillTag(label = extLabel, color = if (isHls) palette.primary else accent)
                         if (resolutionPill.isNotBlank()) {
@@ -230,12 +230,14 @@ fun DownloadCard(
                                     imageVector = Icons.Rounded.Bolt,
                                     contentDescription = null,
                                     tint = palette.primary,
-                                    modifier = Modifier.size(12.dp)
+                                    modifier = Modifier.size(11.dp)
                                 )
                                 Text(
                                     text = "${entity.threadCount}T",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = palette.primary
+                                    color = palette.primary,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -251,7 +253,7 @@ fun DownloadCard(
                             val secLabel = when {
                                 entity.isQuarantined -> "Quarantined"
                                 status == DownloadStatus.SCANNING -> "Scanning…"
-                                entity.securityVerdict == SecurityVerdict.CLEAN -> "Verified Clean"
+                                entity.securityVerdict == SecurityVerdict.CLEAN -> "Clean"
                                 entity.securityVerdict == SecurityVerdict.CAUTION -> "Caution"
                                 entity.securityVerdict == SecurityVerdict.DANGEROUS -> "Blocked"
                                 entity.securityVerdict == SecurityVerdict.SCANNING -> "Scanning…"
@@ -273,7 +275,9 @@ fun DownloadCard(
                 Text(
                     text = percentText,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = accent
+                    color = accent,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
 
@@ -312,7 +316,9 @@ fun DownloadCard(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.success,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                         } else if (isCompleted && isBlockedThreat) {
                             Icon(
@@ -330,7 +336,9 @@ fun DownloadCard(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.error,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                         } else if (isFailed) {
                             Icon(
@@ -344,7 +352,9 @@ fun DownloadCard(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.error,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                         } else {
                             Text(
@@ -360,7 +370,9 @@ fun DownloadCard(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (isActive) palette.primary else palette.textSecondary,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
@@ -373,10 +385,15 @@ fun DownloadCard(
                         Text(
                             text = sub,
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.textMuted
+                            color = palette.textMuted,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+
+                Spacer(Modifier.width(4.dp))
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     when {
@@ -384,13 +401,15 @@ fun DownloadCard(
                             if (!entity.isQuarantined && onQuarantine != null) {
                                 IconButton(
                                     onClick = onQuarantine,
-                                    modifier = Modifier.testTag("quarantine_download_${entity.id}")
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .testTag("quarantine_download_${entity.id}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.GppBad,
                                         contentDescription = "Quarantine file",
                                         tint = palette.warning,
-                                        modifier = Modifier.size(21.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
@@ -398,114 +417,130 @@ fun DownloadCard(
                         isCompleted && isVideo && onPlayInCinema != null -> {
                             IconButton(
                                 onClick = onPlayInCinema,
-                                modifier = Modifier.testTag("play_cinema_${entity.id}")
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("play_cinema_${entity.id}")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.PlayCircle,
                                     contentDescription = "Play in Cinema",
                                     tint = palette.primary,
-                                    modifier = Modifier.size(23.dp)
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                             IconButton(
                                 onClick = onOpen,
-                                modifier = Modifier.testTag("open_download_${entity.id}")
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("open_download_${entity.id}")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.OpenInNew,
                                     contentDescription = "Open with",
                                     tint = palette.textSecondary,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
                         isCompleted -> {
                             IconButton(
                                 onClick = onOpen,
-                                modifier = Modifier.testTag("open_download_${entity.id}")
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("open_download_${entity.id}")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.OpenInNew,
                                     contentDescription = "Open file",
                                     tint = palette.primary,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                             IconButton(
                                 onClick = onShare,
-                                modifier = Modifier.testTag("share_download_${entity.id}")
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("share_download_${entity.id}")
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Share,
                                     contentDescription = "Share file",
                                     tint = palette.textSecondary,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
                         isPostPhase -> {
                             Box(
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .size(36.dp)
                                     .testTag("phase_spinner_${entity.id}"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 CircularProgressIndicator(
                                     color = palette.primary,
                                     strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
                         isActive || status == DownloadStatus.QUEUED -> {
                             IconButton(
                                 onClick = onPause,
-                                modifier = Modifier.testTag("pause_download_${entity.id}")
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("pause_download_${entity.id}")
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Pause,
                                     contentDescription = "Pause download",
                                     tint = palette.warning,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
                         }
                         isFailed -> {
                             IconButton(
                                 onClick = onResume,
-                                modifier = Modifier.testTag("retry_download_${entity.id}")
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("retry_download_${entity.id}")
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Refresh,
                                     contentDescription = "Retry download",
                                     tint = palette.primary,
-                                    modifier = Modifier.size(21.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
                         else -> {
                             IconButton(
                                 onClick = onResume,
-                                modifier = Modifier.testTag("resume_download_${entity.id}")
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("resume_download_${entity.id}")
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.PlayArrow,
                                     contentDescription = "Resume download",
                                     tint = palette.primary,
-                                    modifier = Modifier.size(23.dp)
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
                     }
                     IconButton(
                         onClick = onDelete,
-                        modifier = Modifier.testTag("delete_download_${entity.id}")
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("delete_download_${entity.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.DeleteOutline,
                             contentDescription = "Delete download",
                             tint = palette.textMuted,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -537,7 +572,9 @@ private fun PillTag(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                 color = color,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

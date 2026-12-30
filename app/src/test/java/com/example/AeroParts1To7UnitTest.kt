@@ -106,8 +106,8 @@ class AeroParts1To7UnitTest {
 
     @Test
     fun manifest_version_fileProvider_and_postDownloadStatuses_areConfigured() {
-        assertEquals(3, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.0", BuildConfig.VERSION_NAME)
+        assertEquals(4, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.1", BuildConfig.VERSION_NAME)
         assertEquals("com.aistudio.aerodl.vxqmtk", BuildConfig.APPLICATION_ID)
 
         val context = ApplicationProvider.getApplicationContext<Context>()
